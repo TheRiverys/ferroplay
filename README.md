@@ -138,6 +138,7 @@ Sin la carpeta `samples`, esas pruebas se omiten.
 - `src/player.rs`: estado y órdenes del reproductor.
 - `src/store.rs`: ajustes e historial en disco.
 - `src/instance.rs`: ventana única.
+- `src/titlebar.rs`: barra de título propia y su acuerdo con Windows para mover y acoplar la ventana.
 - `src/tr.rs`, `locales/`: textos e idioma en uso. `build.rs` convierte los textos en funciones.
 - `src/update.rs`: búsqueda, descarga y comprobación de versiones nuevas.
 - `src/video.rs`: dibujo del vídeo con OpenGL.

@@ -1,6 +1,7 @@
 //! Ventana principal: vídeo de fondo, controles superpuestos, lista y atajos.
 
 use crate::instance::Server;
+use crate::titlebar::{self, WindowFrame};
 use crate::video::VideoSurface;
 use crate::widgets::{
     self, ACCENT, BACKGROUND, HOVER, Icon, LINE, MUTED, PANEL, Seek, Step, TEXT, icon_button,
@@ -80,6 +81,7 @@ pub struct App {
     update_asked: bool,
     /// Volver a abrir el programa después de actualizarlo.
     reopen: bool,
+    window_frame: Option<WindowFrame>,
 }
 
 /// Opción de menú que lo cierra también al activarla con el teclado o un lector de pantalla.
@@ -97,6 +99,10 @@ fn speed_text(speed: f64) -> String {
 
 fn seconds_text(value: f64, digits: usize) -> String {
     tr::seconds(decimal(value, digits))
+}
+
+fn is_fullscreen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
 }
 
 fn path_text(path: &Path) -> String {
@@ -176,6 +182,7 @@ impl App {
             update_news: channel(),
             update_asked: false,
             reopen: false,
+            window_frame: WindowFrame::install(cc),
         };
         if search {
             app.search_update(&cc.egui_ctx, UPDATE_DELAY);
@@ -368,8 +375,7 @@ impl App {
     }
 
     fn toggle_fullscreen(ctx: &egui::Context) {
-        let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_fullscreen(ctx)));
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -393,8 +399,7 @@ impl App {
             Self::toggle_fullscreen(ctx);
         }
         // Si hay un menú abierto, Esc lo cierra a él.
-        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        if fullscreen && !Popup::is_any_open(ctx) && plain(Key::Escape) {
+        if is_fullscreen(ctx) && !Popup::is_any_open(ctx) && plain(Key::Escape) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
         if plain(Key::L) {
@@ -521,6 +526,7 @@ impl App {
             };
             (i.events.iter().any(moved), i.pointer.any_down())
         });
+        let moved = moved || self.window_frame.as_ref().is_some_and(WindowFrame::moved);
         let focused = ctx.memory(|m| m.focused().is_some());
         if !playing_video || moved || down || focused || Popup::is_any_open(ctx) || self.url.is_some() {
             self.was_active = Instant::now();
@@ -879,7 +885,8 @@ impl App {
         Popup::menu(&audio).close_behavior(stay).show(|ui| self.audio_menu(ui));
     }
     fn playlist_panel(&mut self, ui: &mut Ui) {
-        let frame = Frame::new().fill(PANEL).inner_margin(Margin::same(14));
+        let top = 14 + titlebar::height(is_fullscreen(ui.ctx())) as i8;
+        let frame = Frame::new().fill(PANEL).inner_margin(Margin { top, ..Margin::same(14) });
         egui::Panel::right("playlist").frame(frame).default_size(290.0).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr::playlist()).size(16.0).color(TEXT).strong());
@@ -981,8 +988,13 @@ impl App {
         });
     }
 
-    fn video_area(&mut self, ui: &mut Ui) {
+    /// Vídeo y todo lo que se le superpone, salvo la barra de título. Indica si se ven los controles.
+    fn video_area(&mut self, ui: &mut Ui) -> bool {
         let rect = ui.max_rect();
+        let fullscreen = is_fullscreen(ui.ctx());
+        // Lo que no es el vídeo empieza debajo de la barra de título.
+        let title_height = titlebar::height(fullscreen);
+        let below = rect.with_min_y(rect.top() + title_height);
         let video = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
         if video.double_clicked() {
             Self::toggle_fullscreen(ui.ctx());
@@ -997,7 +1009,7 @@ impl App {
         let visible = self.controls_visible(ui.ctx());
         self.lift_subtitles(if visible { BAR_HEIGHT / rect.height() } else { 0.0 });
         if self.player.state.idle {
-            self.welcome(ui, rect);
+            self.welcome(ui, below);
         } else {
             let state = &self.player.state;
             if state.selected("video").is_none() && !state.tracks.is_empty() {
@@ -1005,24 +1017,40 @@ impl App {
                 self.audio_cover(ui, rect);
             } else {
                 self.paint_video(ui, rect);
+                if visible && title_height > 0.0 {
+                    titlebar::paint_shade(ui.painter(), rect);
+                }
             }
             if self.show_info {
-                self.info_panel(ui, rect);
+                self.info_panel(ui, below);
             }
         }
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
             let inner = rect.shrink(10.0);
             ui.painter().rect_stroke(inner, 12.0, Stroke::new(3.0, ACCENT), egui::StrokeKind::Inside);
         }
-        self.paint_toast(ui, rect);
+        self.paint_toast(ui, below);
 
         if visible {
             let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR_HEIGHT), rect.max);
-            let fullscreen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
             self.control_bar(ui, bar, fullscreen);
         } else {
             ui.ctx().set_cursor_icon(CursorIcon::None);
         }
+        visible
+    }
+
+    fn title_bar(&mut self, ui: &mut Ui, video: Rect, visible: bool) {
+        let Some(frame) = &self.window_frame else { return };
+        let fullscreen = is_fullscreen(ui.ctx());
+        let zones = (visible && !fullscreen).then(|| {
+            let state = &self.player.state;
+            let title = if state.idle || state.title.is_empty() { NAME } else { &state.title };
+            titlebar::show(ui, ui.ctx().content_rect(), title, video.right())
+        });
+        // Con un menú abierto, pulsar en la barra lo cierra en vez de mover la ventana.
+        let covered = Popup::is_any_open(ui.ctx()) || self.url.is_some();
+        frame.set(zones.filter(|_| !covered), !fullscreen, ui.ctx().pixels_per_point());
     }
 }
 
@@ -1055,7 +1083,11 @@ impl eframe::App for App {
         if self.show_playlist {
             self.playlist_panel(ui);
         }
-        egui::CentralPanel::default().frame(Frame::new().fill(BACKGROUND)).show(ui, |ui| self.video_area(ui));
+        let video = egui::CentralPanel::default()
+            .frame(Frame::new().fill(BACKGROUND))
+            .show(ui, |ui| (ui.max_rect(), self.video_area(ui)));
+        let (rect, visible) = video.inner;
+        self.title_bar(ui, rect, visible);
         self.url_dialog(&ctx);
     }
 

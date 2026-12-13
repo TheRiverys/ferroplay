@@ -10,6 +10,11 @@
     "language": "Idioma",
     "language_auto": "El de Windows",
 
+    "window_minimize": "Minimizar",
+    "window_maximize": "Maximizar",
+    "window_restore": "Restaurar",
+    "window_close": "Cerrar",
+
     "drop_hint": "Arrastra aquí un vídeo o una canción",
     "open_file": "Abrir archivo",
     "open_file_shortcut": "Ctrl+O",

@@ -1705,6 +1705,7 @@ version = "0.4.1"
 dependencies = [
  "eframe",
  "libloading 0.9.1",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

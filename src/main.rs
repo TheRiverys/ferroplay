@@ -3,6 +3,7 @@
 mod app;
 mod instance;
 mod power;
+mod titlebar;
 mod video;
 mod widgets;
 
@@ -30,7 +31,9 @@ fn main() {
             .with_inner_size(size)
             .with_clamp_size_to_monitor_size(true)
             .with_maximized(window.is_some_and(|w| w.maximized))
-            .with_min_inner_size([720.0, 400.0])
+            .with_min_inner_size([720.0, 430.0])
+            // En Windows la barra de título es propia.
+            .with_decorations(!cfg!(windows))
             .with_icon(icon),
         centered: true,
         ..Default::default()
