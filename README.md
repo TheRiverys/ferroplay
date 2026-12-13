@@ -32,12 +32,29 @@ El primer comando descarga libmpv (28 MB) y comprueba su SHA-256. Si esa versió
 publicada, pasa otra con `-Url` y `-Sha256`.
 
 Para llevar el reproductor a otro sitio, copia juntos `ferroplay.exe` y `libmpv-2.dll`, que quedan
-en `target\release`.
+en `target\release`, o crea el instalador.
 
+## Instalador
+
+Con [Inno Setup 6](https://jrsoftware.org/isinfo.php) instalado:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make-installer.ps1
+```
+
+Deja `FerroPlay-<versión>-instalador.exe` en `dist`. Instala solo para el usuario actual, sin permisos
+de administrador, y añade FerroPlay a «Abrir con». Windows no deja que un programa se ponga como
+predeterminado por su cuenta: el último paso abre la página de Configuración donde se elige. El
+instalador no está firmado, así que Windows puede mostrar un aviso al abrirlo.
 ## Uso
 
 Arrastra archivos a la ventana, usa `Ctrl+O` o pásalos como argumentos: `ferroplay.exe video.mkv`.
+Si ya hay una ventana abierta, los archivos se abren en ella.
 
+FerroPlay recuerda por dónde ibas en los vídeos de más de un minuto y en los audios de más de diez,
+además del volumen, el tamaño de la ventana, la salida de audio, el tamaño de los subtítulos y la
+sincronía de cada archivo. Lo guarda en `%APPDATA%\FerroPlay\settings.json`; el historial se borra en
+`••• > Abrir reciente > Borrar historial`.
 | Tecla | Acción |
 |---|---|
 | Espacio, K | Reproducir o pausar |
@@ -48,6 +65,8 @@ Arrastra archivos a la ventana, usa `Ctrl+O` o pásalos como argumentos: `ferrop
 | M | Silenciar |
 | − / + | Velocidad |
 | A / S | Cambiar pista de audio o subtítulos |
+| G / H | Adelantar o retrasar los subtítulos 0,1 s |
+| Mayús+G / Mayús+H | Adelantar o retrasar el audio 0,05 s |
 | N / P | Siguiente o anterior |
 | L | Lista de reproducción |
 | I | Información técnica |
@@ -56,27 +75,31 @@ Arrastra archivos a la ventana, usa `Ctrl+O` o pásalos como argumentos: `ferrop
 
 ## Pruebas
 
-`tests/codecs.rs` reproduce de principio a fin un archivo por cada combinación de códecs. Para
-generarlos hace falta un FFmpeg con libx264, libx265, libvpx y SVT-AV1:
+`tests/codecs.rs` reproduce de principio a fin un archivo por cada combinación de códecs,
+`tests/resume.rs` comprueba que cada uno continúa donde se dejó y `tests/network.rs` la reproducción por
+HTTP. Para generar los archivos hace falta un FFmpeg con libx264, libx265, libvpx y SVT-AV1:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\make-samples.ps1 -Ffmpeg C:\ruta\ffmpeg.exe
 cargo test
 ```
 
-Sin la carpeta `samples`, esa prueba se omite.
+Sin la carpeta `samples`, esas pruebas se omiten.
 
 ## Estructura
 
 - `src/mpv.rs`: enlace con la API C de libmpv.
 - `src/player.rs`: estado y órdenes del reproductor.
+- `src/store.rs`: ajustes e historial en disco.
+- `src/instance.rs`: ventana única.
 - `src/video.rs`: dibujo del vídeo con OpenGL.
 - `src/app.rs`, `src/widgets.rs`: interfaz.
 - `src/power.rs`: evita la suspensión durante la reproducción.
+- `installer/`: instalador y licencias que lo acompañan.
 
 ## Licencias de terceros
 
 libmpv y FFmpeg se usan en una compilación LGPL, cargada como DLL independiente y sustituible. No
-se incluyen en este repositorio. Si distribuyes la DLL, acompáñala de su licencia y de la
-referencia a su código fuente: [mpv](https://github.com/mpv-player/mpv),
+se incluyen en este repositorio. El instalador lleva la DLL junto con sus licencias y la referencia a
+su código fuente: [mpv](https://github.com/mpv-player/mpv),
 [FFmpeg](https://ffmpeg.org) y la [compilación usada](https://github.com/zhongfly/mpv-winbuild).

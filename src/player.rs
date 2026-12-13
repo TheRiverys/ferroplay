@@ -1,6 +1,7 @@
 //! Estado del reproductor: traduce las propiedades de libmpv a datos para la interfaz.
 
 use crate::mpv::{Event, Events, Format, Mpv, Value};
+use crate::store::{Entry, Store};
 use serde::Deserialize;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,6 +16,8 @@ pub const MEDIA_EXTENSIONS: &[&str] = &[
 pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "sup"];
 
 pub const MAX_VOLUME: f64 = 130.0;
+pub const MIN_SUB_SCALE: f64 = 0.5;
+pub const MAX_SUB_SCALE: f64 = 2.5;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -26,6 +29,8 @@ pub struct Track {
     pub lang: Option<String>,
     pub codec: Option<String>,
     pub selected: bool,
+    /// Imagen fija, como la carátula de una canción.
+    pub image: bool,
     #[serde(rename = "demux-samplerate")]
     pub sample_rate: f64,
     #[serde(rename = "demux-channels")]
@@ -69,6 +74,13 @@ pub struct Chapter {
     pub time: f64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AudioDevice {
+    pub name: String,
+    pub description: String,
+}
+
 /// Nombre habitual de un códec a partir del identificador de FFmpeg.
 pub fn codec_name(id: &str) -> String {
     match id {
@@ -92,6 +104,18 @@ pub fn codec_name(id: &str) -> String {
     .to_owned()
 }
 
+/// Los retardos se ajustan en pasos de centésimas, sin arrastrar errores de redondeo.
+fn round_delay(seconds: f64) -> f64 {
+    let rounded = (seconds.clamp(-60.0, 60.0) * 100.0).round() / 100.0;
+    // Evita mostrar «-0,0».
+    rounded + 0.0
+}
+
+/// Número con coma decimal.
+pub fn decimal(value: f64, digits: usize) -> String {
+    format!("{value:.digits$}").replace('.', ",")
+}
+
 pub fn format_time(seconds: f64) -> String {
     let t = if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 };
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
@@ -104,6 +128,7 @@ pub fn has_extension(path: &Path, list: &[&str]) -> bool {
 
 #[derive(Clone, Debug, Default)]
 pub struct State {
+    pub path: String,
     pub idle: bool,
     pub paused: bool,
     pub eof: bool,
@@ -125,11 +150,19 @@ pub struct State {
     pub tracks: Vec<Track>,
     pub playlist: Vec<PlaylistItem>,
     pub chapters: Vec<Chapter>,
+    pub sub_delay: f64,
+    pub audio_delay: f64,
+    pub audio_devices: Vec<AudioDevice>,
 }
 
 impl State {
     pub fn selected(&self, kind: &str) -> Option<&Track> {
         self.tracks_of(kind).find(|t| t.selected)
+    }
+
+    /// Hay imagen en movimiento, no solo una carátula.
+    pub fn has_video(&self) -> bool {
+        self.selected("video").is_some_and(|t| !t.image)
     }
 
     pub fn tracks_of(&self, kind: &str) -> impl Iterator<Item = &Track> {
@@ -157,6 +190,7 @@ type Apply = fn(&mut State, Value);
 
 /// Propiedades observadas; el índice es el identificador que devuelve libmpv.
 const PROPERTIES: &[(&str, Format, Apply)] = &[
+    ("path", Format::Text, |s, v| s.path = string(v)),
     ("idle-active", Format::Flag, |s, v| s.idle = flag(v)),
     ("pause", Format::Flag, |s, v| s.paused = flag(v)),
     ("eof-reached", Format::Flag, |s, v| s.eof = flag(v)),
@@ -178,6 +212,9 @@ const PROPERTIES: &[(&str, Format, Apply)] = &[
     ("track-list", Format::Text, |s, v| s.tracks = json(v)),
     ("playlist", Format::Text, |s, v| s.playlist = json(v)),
     ("chapter-list", Format::Text, |s, v| s.chapters = json(v)),
+    ("sub-delay", Format::Double, |s, v| s.sub_delay = num(v)),
+    ("audio-delay", Format::Double, |s, v| s.audio_delay = num(v)),
+    ("audio-device-list", Format::Text, |s, v| s.audio_devices = output_devices(&string(v))),
 ];
 
 /// Opciones comunes del motor, sin las de salida de vídeo y audio.
@@ -198,41 +235,232 @@ pub const BASE_OPTIONS: &[(&str, &str)] = &[
     ("audio-client-name", "FerroPlay"),
 ];
 
+/// Dispositivos reales: descarta «auto» y los controladores genéricos, que no llevan identificador.
+fn output_devices(json: &str) -> Vec<AudioDevice> {
+    let mut devices: Vec<AudioDevice> = serde_json::from_str(json).unwrap_or_default();
+    devices.retain(|d| d.name.contains('/'));
+    devices
+}
+
+/// Decide si merece la pena continuar un archivo por donde se dejó.
+///
+/// Las canciones empiezan siempre desde el principio; los audiolibros y pódcast, no.
+fn resume_position(position: f64, duration: f64, has_video: bool) -> f64 {
+    let long_enough = duration >= if has_video { 60.0 } else { 600.0 };
+    let started = position >= 10.0;
+    let unfinished = position < duration * 0.95;
+    if long_enough && started && unfinished { position } else { 0.0 }
+}
+
 pub struct Player {
     mpv: Arc<Mpv>,
     events: Events,
     pub state: State,
+    pub store: Store,
     pub error: Option<String>,
+    /// Aviso para el usuario que no es un error.
+    pub notice: Option<String>,
+    /// Archivo en curso, con su avance.
+    current: Option<Entry>,
+    /// Subtítulos que se añadirán al archivo que se está abriendo.
+    pending_subtitles: Vec<String>,
+    /// El archivo en curso tiene imagen en movimiento.
+    moving: bool,
+    loaded: bool,
+    device: String,
+    save_failed: bool,
 }
 
 impl Player {
-    pub fn new(mpv: Arc<Mpv>, events: Events) -> Result<Self, String> {
+    pub fn new(mpv: Arc<Mpv>, events: Events, store: Store) -> Result<Self, String> {
+        let settings = &store.settings;
+        mpv.set_now("volume", &settings.volume.clamp(0.0, MAX_VOLUME).to_string())?;
+        mpv.set_now("sub-scale", &settings.sub_scale.clamp(MIN_SUB_SCALE, MAX_SUB_SCALE).to_string())?;
+        mpv.hook("on_load")?;
         for (id, (name, format, _)) in PROPERTIES.iter().enumerate() {
             mpv.observe(id as u64, name, *format)?;
         }
-        let state = State { idle: true, volume: 100.0, speed: 1.0, ..State::default() };
-        Ok(Self { mpv, events, state, error: None })
+        let state = State {
+            idle: true,
+            volume: settings.volume,
+            speed: 1.0,
+            // Se necesita ya, para no empezar a sonar por el dispositivo equivocado.
+            audio_devices: output_devices(&mpv.get("audio-device-list").unwrap_or_default()),
+            ..State::default()
+        };
+        let mut player = Self {
+            mpv,
+            events,
+            state,
+            store,
+            error: None,
+            notice: None,
+            current: None,
+            pending_subtitles: Vec::new(),
+            moving: false,
+            loaded: false,
+            device: "auto".into(),
+            save_failed: false,
+        };
+        player.apply_audio_device();
+        Ok(player)
     }
 
     /// Procesa los eventos pendientes sin esperar.
     pub fn update(&mut self) {
         while let Some(event) = self.events.next(0.0) {
             match event {
-                Event::Property { id, value } => {
-                    if let Some((_, _, apply)) = PROPERTIES.get(id as usize) {
-                        apply(&mut self.state, value);
+                Event::Property { id, value } => self.apply_property(id as usize, value),
+                Event::Hook(id) => {
+                    self.prepare_file();
+                    if let Err(e) = self.mpv.hook_continue(id) {
+                        self.error = Some(e);
                     }
                 }
-                Event::EndFile { error: Some(reason) } => {
-                    self.fail("No se pudo reproducir el archivo", reason)
+                Event::FileLoaded => {
+                    self.loaded = true;
+                    // Al repetir el mismo archivo no llega ningún cambio de ruta.
+                    if self.current.is_none() {
+                        self.start_entry();
+                    }
+                    for path in std::mem::take(&mut self.pending_subtitles) {
+                        self.add_subtitle(&path);
+                    }
+                }
+                Event::EndFile { error } => {
+                    self.remember();
+                    self.current = None;
+                    self.loaded = false;
+                    self.save();
+                    if let Some(reason) = error {
+                        self.fail("No se pudo reproducir el archivo", reason);
+                    }
                 }
                 Event::CommandFailed(reason) => self.fail("No se pudo completar la acción", reason),
                 Event::Log(line) => eprintln!("[mpv] {line}"),
-                Event::FileLoaded | Event::EndFile { error: None } | Event::Shutdown => {}
+                Event::Shutdown => {}
             }
         }
     }
 
+    fn apply_property(&mut self, id: usize, value: Value) {
+        let Some((name, _, apply)) = PROPERTIES.get(id) else { return };
+        let available = value != Value::Unavailable;
+        apply(&mut self.state, value);
+        match *name {
+            "path" if available => self.start_entry(),
+            "audio-device-list" => self.apply_audio_device(),
+            // La lista se vacía antes de que llegue el aviso de cierre del archivo.
+            "track-list" if !self.state.tracks.is_empty() => self.moving = self.state.has_video(),
+            // Al cerrar un archivo estas propiedades desaparecen: se conserva el último valor útil.
+            "time-pos" | "duration" | "media-title" if available => {
+                let state = &self.state;
+                if let Some(entry) = &mut self.current {
+                    match *name {
+                        "time-pos" => entry.position = state.time,
+                        "duration" => entry.duration = state.duration,
+                        _ => entry.title.clone_from(&state.title),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Antes de abrir cada archivo, recupera su posición y sus retardos.
+    fn prepare_file(&mut self) {
+        let path = self.mpv.get("path").unwrap_or_default();
+        let entry = self.store.settings.entry(&path).cloned().unwrap_or_default();
+        let mut set = |name: &str, value: f64| {
+            // «file-local» hace que el motor restaure el valor global al terminar el archivo.
+            if let Err(e) = self.mpv.set_now(&format!("file-local-options/{name}"), &value.to_string()) {
+                self.error = Some(e);
+            }
+        };
+        set("sub-delay", entry.sub_delay);
+        set("audio-delay", entry.audio_delay);
+        if entry.position > 0.0 {
+            set("start", entry.position);
+            let time = format_time(entry.position);
+            self.notice = Some(format!("Continúa en {time}. Pulsa 0 para empezar desde el principio."));
+        }
+    }
+
+    fn start_entry(&mut self) {
+        let path = &self.state.path;
+        if path.is_empty() || self.current.as_ref().is_some_and(|c| &c.path == path) {
+            return;
+        }
+        let known = self.store.settings.entry(path).cloned().unwrap_or_default();
+        self.current = Some(Entry { path: path.clone(), ..known });
+    }
+
+    /// Anota en el historial el archivo en curso y por dónde va.
+    fn remember(&mut self) {
+        let Some(mut entry) = self.current.clone().filter(|_| self.loaded) else { return };
+        entry.position = resume_position(entry.position, entry.duration, self.moving);
+        self.store.settings.record(entry);
+    }
+
+    /// Guarda en disco el avance, el historial y los ajustes.
+    pub fn save(&mut self) {
+        self.remember();
+        self.store.settings.volume = self.state.volume;
+        let result = self.store.save();
+        // Se avisa una sola vez: se guarda a menudo y el fallo suele repetirse.
+        if let Err(e) = &result
+            && !self.save_failed
+        {
+            self.error = Some(format!("No se pudieron guardar los ajustes: {e}"));
+        }
+        self.save_failed = result.is_err();
+    }
+
+    pub fn clear_history(&mut self) {
+        self.store.settings.history.clear();
+        self.save();
+    }
+
+    /// Usa el dispositivo elegido si está conectado y, si no, el predeterminado.
+    fn apply_audio_device(&mut self) {
+        let chosen = self.store.settings.audio_device.as_deref();
+        let target = chosen
+            .filter(|c| self.state.audio_devices.iter().any(|d| d.name == *c))
+            .unwrap_or("auto")
+            .to_owned();
+        if target != self.device {
+            self.set_text("audio-device", &target);
+            self.device = target;
+        }
+    }
+
+    pub fn set_audio_device(&mut self, name: Option<String>) {
+        self.store.settings.audio_device = name;
+        self.apply_audio_device();
+        self.save();
+    }
+
+    pub fn set_sub_scale(&mut self, scale: f64) {
+        let scale = (scale.clamp(MIN_SUB_SCALE, MAX_SUB_SCALE) * 10.0).round() / 10.0;
+        self.store.settings.sub_scale = scale;
+        self.set("sub-scale", Value::Double(scale));
+    }
+
+    pub fn set_sub_delay(&mut self, seconds: f64) {
+        self.state.sub_delay = round_delay(seconds);
+        self.set("sub-delay", Value::Double(self.state.sub_delay));
+        if let Some(entry) = &mut self.current {
+            entry.sub_delay = self.state.sub_delay;
+        }
+    }
+
+    pub fn set_audio_delay(&mut self, seconds: f64) {
+        self.state.audio_delay = round_delay(seconds);
+        self.set("audio-delay", Value::Double(self.state.audio_delay));
+        if let Some(entry) = &mut self.current {
+            entry.audio_delay = self.state.audio_delay;
+        }
+    }
     fn fail(&mut self, what: &str, reason: String) {
         let detail = match reason.as_str() {
             "unrecognized file format" => "el formato no se reconoce o el archivo está dañado.",
@@ -261,14 +489,24 @@ impl Player {
 
     /// Abre rutas o direcciones. Con `append` las añade al final de la lista.
     pub fn open(&mut self, items: &[String], append: bool) {
-        let append = append && !self.state.idle;
         for (i, item) in items.iter().enumerate() {
-            let mode = if append || i > 0 { "append" } else { "replace" };
+            // «append-play» empieza a reproducir si no había nada en marcha.
+            let mode = match (append, i) {
+                (true, _) => "append-play",
+                (false, 0) => "replace",
+                (false, _) => "append",
+            };
             self.command(&["loadfile", item, mode]);
         }
         if !append && !items.is_empty() {
             self.resume();
         }
+    }
+
+    /// Abre archivos y añade `subtitles` al primero en cuanto esté cargado.
+    pub fn open_with_subtitles(&mut self, items: &[String], subtitles: Vec<String>) {
+        self.open(items, false);
+        self.pending_subtitles = subtitles;
     }
 
     pub fn add_subtitle(&mut self, path: &str) {
@@ -358,6 +596,33 @@ mod tests {
         let tracks: Vec<Track> = serde_json::from_str(json).unwrap();
         assert_eq!(tracks[0].label(), "SPA · Dolby Digital Plus");
         assert_eq!(Track { id: 3, ..Track::default() }.label(), "Pista 3");
+    }
+
+    #[test]
+    fn resumes_only_unfinished_long_files() {
+        assert_eq!(resume_position(600.0, 6000.0, true), 600.0);
+        assert_eq!(resume_position(5.0, 6000.0, true), 0.0);
+        assert_eq!(resume_position(5900.0, 6000.0, true), 0.0);
+        assert_eq!(resume_position(100.0, 200.0, false), 0.0);
+        assert_eq!(resume_position(100.0, 3600.0, false), 100.0);
+        // En directo no hay duración.
+        assert_eq!(resume_position(100.0, 0.0, true), 0.0);
+    }
+
+    #[test]
+    fn rounds_delays_without_negative_zero() {
+        assert_eq!(decimal(round_delay(0.1 + 0.2), 2), "0,30");
+        assert_eq!(decimal(round_delay(0.1 - 0.1000001), 1), "0,0");
+        assert_eq!(round_delay(1e9), 60.0);
+    }
+
+    #[test]
+    fn lists_only_real_audio_devices() {
+        let json = r#"[{"name":"auto","description":"Auto"},{"name":"wasapi/{1}","description":"Casco"},
+            {"name":"openal","description":"x"}]"#;
+        let devices = output_devices(json);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].description, "Casco");
     }
 
     #[test]

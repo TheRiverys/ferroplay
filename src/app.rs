@@ -1,16 +1,22 @@
 //! Ventana principal: vídeo de fondo, controles superpuestos, lista y atajos.
 
+use crate::instance::Server;
 use crate::video::VideoSurface;
-use crate::widgets::{self, ACCENT, BACKGROUND, HOVER, Icon, LINE, MUTED, PANEL, Seek, TEXT, icon_button};
+use crate::widgets::{
+    self, ACCENT, BACKGROUND, HOVER, Icon, LINE, MUTED, PANEL, Seek, Step, TEXT, icon_button,
+};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Key, Layout, Margin, Modifiers,
-    Popup, Rect, RichText, Sense, Stroke, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Key, Layout, Margin,
+    Modifiers, Popup, PopupCloseBehavior, Rect, RichText, Sense, Stroke, Ui, UiBuilder, ViewportCommand,
+    pos2, vec2,
 };
 use eframe::egui_glow;
 use ferroplay::mpv::{Mpv, RenderContext, Value};
 use ferroplay::player::{
-    BASE_OPTIONS, MEDIA_EXTENSIONS, Player, SUBTITLE_EXTENSIONS, codec_name, format_time, has_extension,
+    BASE_OPTIONS, MEDIA_EXTENSIONS, Player, SUBTITLE_EXTENSIONS, codec_name, decimal, format_time,
+    has_extension,
 };
+use ferroplay::store::{Entry, Store, WindowSize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -18,6 +24,12 @@ use std::time::{Duration, Instant};
 
 const HIDE_AFTER: f32 = 2.5;
 const BAR_HEIGHT: f32 = 92.0;
+const SAVE_EVERY: Duration = Duration::from_secs(30);
+/// Los archivos que llegan seguidos de otras instancias forman parte de la misma selección.
+const BURST: Duration = Duration::from_millis(1500);
+const MENU_RECENTS: usize = 10;
+const SUB_DELAY_STEP: f64 = 0.1;
+const AUDIO_DELAY_STEP: f64 = 0.05;
 const SPEEDS: &[f64] = &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 
 #[derive(Clone, Copy)]
@@ -37,6 +49,10 @@ pub struct App {
     player: Player,
     picked: (Sender<Picked>, Receiver<Picked>),
     picker_open: bool,
+    /// Archivos que entregan otras instancias al arrancar.
+    delivered: Receiver<Vec<String>>,
+    last_delivery: Option<Instant>,
+    last_save: Instant,
     show_playlist: bool,
     show_info: bool,
     url: Option<String>,
@@ -47,12 +63,30 @@ pub struct App {
     subtitle_lift: f32,
 }
 
+/// Opción de menú que lo cierra también al activarla con el teclado o un lector de pantalla.
+fn menu_item(ui: &mut Ui, button: Button<'_>) -> bool {
+    let clicked = ui.add(button).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+fn speed_text(speed: f64) -> String {
+    format!("{}×", speed.to_string().replace('.', ","))
+}
+
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, args: Vec<String>) -> Result<Self, String> {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        args: Vec<String>,
+        store: Store,
+        server: Option<Server>,
+    ) -> Result<Self, String> {
         apply_style(&cc.egui_ctx);
 
         let mut options = BASE_OPTIONS.to_vec();
@@ -71,7 +105,16 @@ impl App {
         let render = RenderContext::new(Arc::clone(&mpv), loader, Box::new(move || ctx.request_repaint()))?;
         let surface = Arc::new(Mutex::new(Some(VideoSurface::new(gl, render)?)));
 
-        let mut player = Player::new(mpv, events)?;
+        let mut player = Player::new(mpv, events, store)?;
+        let (tx, delivered) = channel();
+        if let Some(server) = server {
+            let ctx = cc.egui_ctx.clone();
+            server.listen(move |files| {
+                let _ = tx.send(files);
+                ctx.request_repaint();
+            });
+        }
+        let last_delivery = (!args.is_empty()).then(Instant::now);
         if !args.is_empty() {
             player.open(&args, false);
         }
@@ -80,6 +123,9 @@ impl App {
             player,
             picked: channel(),
             picker_open: false,
+            delivered,
+            last_delivery,
+            last_save: Instant::now(),
             show_playlist: false,
             show_info: false,
             url: None,
@@ -120,7 +166,7 @@ impl App {
         }
     }
 
-    fn receive_files(&mut self, ctx: &egui::Context) {
+    fn receive_picked(&mut self) {
         while let Ok((picker, paths)) = self.picked.1.try_recv() {
             self.picker_open = false;
             match picker {
@@ -129,6 +175,22 @@ impl App {
                 Picker::Subtitle => self.add_subtitles(&paths),
             }
         }
+    }
+
+    /// Otra instancia se ha abierto: reproduce aquí sus archivos y pone esta ventana delante.
+    fn receive_delivered(&mut self, ctx: &egui::Context) {
+        while let Ok(files) = self.delivered.try_recv() {
+            if !files.is_empty() {
+                let append = self.last_delivery.is_some_and(|t| t.elapsed() < BURST);
+                self.player.open(&files, append);
+                self.last_delivery = Some(Instant::now());
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+    }
+
+    fn receive_dropped(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if dropped.is_empty() {
@@ -138,7 +200,7 @@ impl App {
             dropped.into_iter().partition(|p| has_extension(p, SUBTITLE_EXTENSIONS));
         let texts = |v: Vec<PathBuf>| v.iter().map(|p| path_text(p)).collect::<Vec<_>>();
         if !media.is_empty() {
-            self.player.open(&texts(media), false);
+            self.player.open_with_subtitles(&texts(media), texts(subs));
         } else if self.player.state.idle {
             self.say("Abre primero un vídeo y arrastra después los subtítulos.");
         } else {
@@ -152,7 +214,7 @@ impl App {
 
     fn set_speed(&mut self, speed: f64) {
         self.player.set_speed(speed);
-        self.say(format!("Velocidad: {}×", self.player.state.speed));
+        self.say(format!("Velocidad: {}", speed_text(self.player.state.speed)));
     }
 
     fn change_volume(&mut self, delta: f64) {
@@ -205,7 +267,9 @@ impl App {
         if plain(Key::F) || plain(Key::F11) {
             Self::toggle_fullscreen(ctx);
         }
-        if plain(Key::Escape) && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        // Si hay un menú abierto, Esc lo cierra a él.
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if fullscreen && !Popup::is_any_open(ctx) && plain(Key::Escape) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
         if plain(Key::L) {
@@ -254,6 +318,16 @@ impl App {
         if plain(Key::S) {
             self.cycle_track("sub", "sid");
         }
+        for (key, sign) in [(Key::G, -1.0), (Key::H, 1.0)] {
+            if pressed(Modifiers::SHIFT, key) {
+                self.player.set_audio_delay(self.player.state.audio_delay + sign * AUDIO_DELAY_STEP);
+                self.say(format!("Retardo del audio: {} s", decimal(self.player.state.audio_delay, 2)));
+            }
+            if plain(key) {
+                self.player.set_sub_delay(self.player.state.sub_delay + sign * SUB_DELAY_STEP);
+                self.say(format!("Retardo de los subtítulos: {} s", decimal(self.player.state.sub_delay, 1)));
+            }
+        }
         if plain(Key::Plus) || plain(Key::CloseBracket) {
             self.set_speed(self.player.state.speed + 0.25);
         }
@@ -285,6 +359,20 @@ impl App {
         }
     }
 
+    /// Recuerda el tamaño normal de la ventana, no el que tiene a pantalla completa.
+    fn track_window(&mut self, ctx: &egui::Context) {
+        let (full, maximized, minimized, size) = ctx.input(|i| {
+            let v = i.viewport();
+            let on = |flag: Option<bool>| flag.unwrap_or(false);
+            (on(v.fullscreen), on(v.maximized), on(v.minimized), v.inner_rect.map(|r| r.size()))
+        });
+        let Some(size) = size.filter(|s| !full && !minimized && s.x > 0.0 && s.y > 0.0) else { return };
+        let saved = &mut self.player.store.settings.window;
+        // Al maximizar se conserva el tamaño al que volver.
+        let normal = saved.filter(|_| maximized).map_or(size, |w| vec2(w.width, w.height));
+        *saved = Some(WindowSize { width: normal.x, height: normal.y, maximized });
+    }
+
     fn update_title(&mut self, ctx: &egui::Context) {
         let state = &self.player.state;
         let title = if state.idle || state.title.is_empty() {
@@ -301,7 +389,7 @@ impl App {
     /// Los controles se ocultan mientras el vídeo avanza y el ratón está quieto.
     fn controls_visible(&mut self, ctx: &egui::Context) -> bool {
         let state = &self.player.state;
-        let playing_video = !state.idle && !state.paused && !state.eof && state.selected("video").is_some();
+        let playing_video = !state.idle && !state.paused && !state.eof && state.has_video();
         let (moved, down) = ctx.input(|i| {
             let moved = |e: &egui::Event| {
                 matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })
@@ -328,7 +416,16 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui, rect: Rect) {
-        let area = Rect::from_center_size(rect.center(), vec2(rect.width().min(420.0), 210.0));
+        const HEAD: f32 = 220.0;
+        const ROW: f32 = 46.0;
+        // Solo los recientes que caben por encima de la barra de controles.
+        let free = rect.height() - BAR_HEIGHT - HEAD - 60.0;
+        let fits = (free / ROW).clamp(0.0, 5.0) as usize;
+        let recent: Vec<Entry> = self.player.store.settings.history.iter().take(fits).cloned().collect();
+
+        let list = if recent.is_empty() { 0.0 } else { 34.0 + ROW * recent.len() as f32 };
+        let center = rect.center() - vec2(0.0, BAR_HEIGHT / 2.0);
+        let area = Rect::from_center_size(center, vec2(rect.width().min(480.0), HEAD + list));
         ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)), |ui| {
             let (mark, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
             ui.painter().rect_filled(mark, 18.0, ACCENT);
@@ -336,19 +433,45 @@ impl App {
             ui.add_space(16.0);
             ui.label(RichText::new("Arrastra aquí un vídeo o una canción").size(19.0).color(TEXT));
             ui.add_space(14.0);
-            let open =
-                egui::Button::new(RichText::new("Abrir archivo").size(15.0).color(BACKGROUND).strong())
-                    .fill(ACCENT)
-                    .corner_radius(8)
-                    .min_size(vec2(150.0, 38.0));
+            let open = Button::new(RichText::new("Abrir archivo").size(15.0).color(BACKGROUND).strong())
+                .fill(ACCENT)
+                .corner_radius(8)
+                .min_size(vec2(150.0, 38.0));
             if ui.add(open).clicked() {
                 self.pick(ui.ctx(), Picker::Open);
             }
             ui.add_space(6.0);
             ui.label(RichText::new("Ctrl+O").color(MUTED));
+            if recent.is_empty() {
+                return;
+            }
+            ui.add_space(10.0);
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new("Recientes").color(MUTED));
+                for entry in &recent {
+                    let row = widgets::recent_row(ui, entry, ROW - 2.0);
+                    Popup::context_menu(&row).show(|ui| {
+                        if ui.button("Quitar de recientes").clicked() {
+                            self.player.store.settings.forget(&entry.path);
+                        }
+                    });
+                    if row.clicked() {
+                        self.open_recent(entry);
+                    }
+                }
+            });
         });
     }
 
+    fn open_recent(&mut self, entry: &Entry) {
+        if !entry.path.contains("://") && !Path::new(&entry.path).exists() {
+            self.say(format!("Ya no se encuentra «{}». Se quita de recientes.", widgets::entry_title(entry)));
+            self.player.store.settings.forget(&entry.path);
+            return;
+        }
+        self.player.open(std::slice::from_ref(&entry.path), false);
+    }
     fn audio_cover(&self, ui: &Ui, rect: Rect) {
         let p = ui.painter();
         widgets::paint_icon(p, Icon::Volume, rect.center() - vec2(0.0, 40.0), 3.4, ACCENT);
@@ -363,11 +486,11 @@ impl App {
         let mut lines = vec![s.title.clone()];
         if let Some(v) = s.selected("video") {
             lines.push(format!(
-                "Vídeo: {} · {:.0}×{:.0} · {:.2} fps",
+                "Vídeo: {} · {:.0}×{:.0} · {} fps",
                 v.codec.as_deref().map(codec_name).unwrap_or_default(),
                 s.width,
                 s.height,
-                s.fps
+                decimal(s.fps, 2)
             ));
             let decoder = match s.hwdec.as_str() {
                 "" | "no" => "por software".to_owned(),
@@ -381,10 +504,10 @@ impl App {
         }
         if let Some(a) = s.selected("audio") {
             lines.push(format!(
-                "Audio: {} · {} · {:.1} kHz",
+                "Audio: {} · {} · {} kHz",
                 a.codec.as_deref().map(codec_name).unwrap_or_default(),
                 a.channels.as_deref().unwrap_or("?"),
-                a.sample_rate / 1000.0
+                decimal(a.sample_rate / 1000.0, 1)
             ));
         }
         let p = ui.painter();
@@ -394,47 +517,120 @@ impl App {
         p.galley(frame.min + vec2(12.0, 10.0), galley, TEXT);
     }
 
-    fn track_menu(&mut self, ui: &mut Ui, kind: &str, property: &str) {
-        ui.set_min_width(220.0);
+    fn track_list(&mut self, ui: &mut Ui, kind: &str, property: &str) {
         let tracks: Vec<_> = self.player.state.tracks_of(kind).cloned().collect();
-        let none = !tracks.iter().any(|t| t.selected);
-        if kind == "sub" && ui.selectable_label(none, "Desactivados").clicked() {
-            self.player.set_text(property, "no");
-        }
         for track in &tracks {
             if ui.selectable_label(track.selected, track.label()).clicked() {
                 self.player.set_text(property, &track.id.to_string());
+                ui.close();
             }
         }
-        if kind == "sub" {
-            ui.separator();
-            if ui.button("Añadir subtítulos…").clicked() {
-                self.pick(ui.ctx(), Picker::Subtitle);
+    }
+
+    fn audio_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(260.0);
+        if !self.player.state.idle {
+            self.track_list(ui, "audio", "aid");
+            let delay = self.player.state.audio_delay;
+            let text = format!("{} s", decimal(delay, 2));
+            let hints = ["Adelantar el audio (Mayús+G)", "Retrasar el audio (Mayús+H)"];
+            match widgets::stepper(ui, "Sincronía", &text, hints) {
+                Some(Step::By(n)) => self.player.set_audio_delay(delay + n * AUDIO_DELAY_STEP),
+                Some(Step::Reset) => self.player.set_audio_delay(0.0),
+                None => {}
             }
+            ui.separator();
+        }
+        ui.label("Salida de audio");
+        let devices = self.player.state.audio_devices.clone();
+        let chosen = self.player.store.settings.audio_device.clone();
+        if ui.selectable_label(chosen.is_none(), "Predeterminada de Windows").clicked() {
+            self.player.set_audio_device(None);
+            ui.close();
+        }
+        for device in &devices {
+            let selected = chosen.as_ref() == Some(&device.name);
+            if ui.selectable_label(selected, &device.description).clicked() {
+                self.player.set_audio_device(Some(device.name.clone()));
+                ui.close();
+            }
+        }
+        if chosen.is_some_and(|c| devices.iter().all(|d| d.name != c)) {
+            ui.label("La salida elegida no está conectada:\nse usa la predeterminada.");
+        }
+    }
+
+    fn subtitle_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(260.0);
+        let none = self.player.state.selected("sub").is_none();
+        if ui.selectable_label(none, "Desactivados").clicked() {
+            self.player.set_text("sid", "no");
+            ui.close();
+        }
+        self.track_list(ui, "sub", "sid");
+        if ui.button("Añadir subtítulos…").clicked() {
+            self.pick(ui.ctx(), Picker::Subtitle);
+            ui.close();
+        }
+        ui.separator();
+        let delay = self.player.state.sub_delay;
+        let text = format!("{} s", decimal(delay, 1));
+        let hints = ["Mostrar antes (G)", "Mostrar después (H)"];
+        match widgets::stepper(ui, "Sincronía", &text, hints) {
+            Some(Step::By(n)) => self.player.set_sub_delay(delay + n * SUB_DELAY_STEP),
+            Some(Step::Reset) => self.player.set_sub_delay(0.0),
+            None => {}
+        }
+        let scale = self.player.store.settings.sub_scale;
+        let text = format!("{:.0} %", scale * 100.0);
+        match widgets::stepper(ui, "Tamaño", &text, ["Más pequeños", "Más grandes"]) {
+            Some(Step::By(n)) => self.player.set_sub_scale(scale + n * 0.1),
+            Some(Step::Reset) => self.player.set_sub_scale(1.0),
+            None => {}
+        }
+    }
+
+    fn recent_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(260.0);
+        ui.set_max_width(420.0);
+        let recent: Vec<Entry> =
+            self.player.store.settings.history.iter().take(MENU_RECENTS).cloned().collect();
+        for entry in &recent {
+            if menu_item(ui, Button::new(widgets::entry_title(entry)).truncate()) {
+                self.open_recent(entry);
+            }
+        }
+        ui.separator();
+        if menu_item(ui, Button::new("Borrar historial")) {
+            self.player.clear_history();
+            self.say("Historial borrado");
         }
     }
 
     fn more_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(230.0);
-        if ui.button("Abrir archivo…").clicked() {
+        if menu_item(ui, Button::new("Abrir archivo…")) {
             self.pick(ui.ctx(), Picker::Open);
         }
-        if ui.button("Abrir carpeta…").clicked() {
+        if menu_item(ui, Button::new("Abrir carpeta…")) {
             self.pick(ui.ctx(), Picker::Folder);
         }
-        if ui.button("Abrir dirección de red…").clicked() {
+        if menu_item(ui, Button::new("Abrir dirección de red…")) {
             self.url = Some(String::new());
         }
+        let has_history = !self.player.store.settings.history.is_empty();
+        ui.add_enabled_ui(has_history, |ui| {
+            ui.menu_button("Abrir reciente", |ui| self.recent_menu(ui));
+        });
         ui.separator();
         let looping = self.player.state.loop_file;
-        if ui.selectable_label(looping, "Repetir este archivo").clicked() {
+        if menu_item(ui, Button::selectable(looping, "Repetir este archivo")) {
             self.player.set_text("loop-file", if looping { "no" } else { "inf" });
         }
-        if ui.selectable_label(self.show_info, "Información técnica").clicked() {
+        if menu_item(ui, Button::selectable(self.show_info, "Información técnica")) {
             self.show_info = !self.show_info;
         }
     }
-
     fn control_bar(&mut self, ui: &mut Ui, rect: Rect, fullscreen: bool) {
         ui.painter().rect_filled(rect, 0.0, PANEL.gamma_multiply(0.94));
         // Evita que los clics sobre el fondo de la barra lleguen al vídeo.
@@ -514,25 +710,23 @@ impl App {
         if icon_button(ui, Icon::Playlist, "Lista de reproducción (L)", 34.0, self.show_playlist).clicked() {
             self.show_playlist = !self.show_playlist;
         }
-        let speed = ui.button(format!("{}×", self.player.state.speed)).on_hover_text("Velocidad");
+        let speed = ui.button(speed_text(self.player.state.speed)).on_hover_text("Velocidad");
         Popup::menu(&speed).show(|ui| {
             for &s in SPEEDS {
-                if ui.selectable_label(self.player.state.speed == s, format!("{s}×")).clicked() {
+                if ui.selectable_label(self.player.state.speed == s, speed_text(s)).clicked() {
                     self.player.set_speed(s);
                 }
             }
         });
+        // Estos menús siguen abiertos mientras se ajustan los valores.
+        let stay = PopupCloseBehavior::CloseOnClickOutside;
         ui.add_enabled_ui(!self.player.state.idle, |ui| {
             let subs = ui.button("Subtítulos");
-            Popup::menu(&subs).show(|ui| self.track_menu(ui, "sub", "sid"));
+            Popup::menu(&subs).close_behavior(stay).show(|ui| self.subtitle_menu(ui));
         });
-        let has_audio = self.player.state.tracks_of("audio").next().is_some();
-        ui.add_enabled_ui(has_audio, |ui| {
-            let audio = ui.button("Audio");
-            Popup::menu(&audio).show(|ui| self.track_menu(ui, "audio", "aid"));
-        });
+        let audio = ui.button("Audio");
+        Popup::menu(&audio).close_behavior(stay).show(|ui| self.audio_menu(ui));
     }
-
     fn playlist_panel(&mut self, ui: &mut Ui) {
         let frame = Frame::new().fill(PANEL).inner_margin(Margin::same(14));
         egui::Panel::right("playlist").frame(frame).default_size(290.0).show(ui, |ui| {
@@ -557,7 +751,7 @@ impl App {
                 for (i, item) in items.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let width = ui.available_width() - 36.0;
-                        let row = egui::Button::selectable(item.current, (item.label(), egui::Atom::grow()))
+                        let row = Button::selectable(item.current, (item.label(), egui::Atom::grow()))
                             .truncate()
                             .min_size(vec2(width, 30.0));
                         if ui.add_sized(vec2(width, 30.0), row).clicked() {
@@ -588,7 +782,7 @@ impl App {
             open = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                open |= ui.add_enabled(!url.trim().is_empty(), egui::Button::new("Abrir")).clicked();
+                open |= ui.add_enabled(!url.trim().is_empty(), Button::new("Abrir")).clicked();
                 cancel = ui.button("Cancelar").clicked();
             });
         });
@@ -602,6 +796,9 @@ impl App {
     }
 
     fn paint_toast(&mut self, ui: &Ui, rect: Rect) {
+        if let Some(notice) = self.player.notice.take() {
+            self.say(notice);
+        }
         if let Some(error) = self.player.error.take() {
             self.say(error);
         }
@@ -679,16 +876,27 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Se ejecuta también con la ventana minimizada.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.player.update();
-        self.receive_files(&ctx);
-        self.shortcuts(&ctx);
-        self.update_title(&ctx);
+        self.receive_picked();
+        self.receive_delivered(ctx);
+        self.update_title(ctx);
 
         let s = &self.player.state;
-        crate::power::keep_awake(!s.idle && !s.paused && !s.eof, s.selected("video").is_some());
+        let playing = !s.idle && !s.paused && !s.eof;
+        crate::power::keep_awake(playing, s.has_video());
+        if playing && self.last_save.elapsed() > SAVE_EVERY {
+            self.last_save = Instant::now();
+            self.player.save();
+        }
+    }
 
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.track_window(&ctx);
+        self.receive_dropped(&ctx);
+        self.shortcuts(&ctx);
         if self.show_playlist {
             self.playlist_panel(ui);
         }
@@ -701,6 +909,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.player.update();
+        self.player.save();
         // La salida de vídeo debe liberarse con el contexto OpenGL todavía activo.
         self.surface.lock().unwrap().take();
         crate::power::keep_awake(false, false);
