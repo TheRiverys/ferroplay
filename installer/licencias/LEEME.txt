@@ -8,5 +8,5 @@ compatible copiándola en la carpeta del programa.
 - La DLL es la compilación LGPL publicada en https://github.com/zhongfly/mpv-winbuild, donde están
   las instrucciones y los parches para volver a generarla.
 
-La interfaz usa bibliotecas de Rust con licencias MIT, Apache 2.0 y similares; sus nombres y
-versiones exactas están en el archivo Cargo.lock del código de FerroPlay.
+La interfaz usa bibliotecas de Rust con licencias MIT, Apache 2.0 y similares. Sus nombres, versiones
+y licencias están en bibliotecas-rust.txt.

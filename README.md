@@ -46,6 +46,21 @@ Deja `FerroPlay-<versión>-instalador.exe` en `dist`. Instala solo para el usuar
 de administrador, y añade FerroPlay a «Abrir con». Windows no deja que un programa se ponga como
 predeterminado por su cuenta: el último paso abre la página de Configuración donde se elige. El
 instalador no está firmado, así que Windows puede mostrar un aviso al abrirlo.
+
+## Actualizaciones
+
+La copia instalada busca una vez al día si hay una versión más nueva en las
+[publicaciones de este repositorio](https://github.com/TheRiverys/ferroplay/releases). Si la hay, la
+descarga, comprueba su SHA-256 y la instala al cerrar el programa, o en el momento con
+`Reiniciar y actualizar`. En `•••` se puede buscar a mano o desactivar. Las copias sin instalar no se
+actualizan. La consulta a GitHub no incluye datos del usuario ni de sus archivos.
+
+Para publicar una versión: cambia `version` en `Cargo.toml`, sube el commit y ejecuta:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Notas notas.md
+```
+
 ## Uso
 
 Arrastra archivos a la ventana, usa `Ctrl+O` o pásalos como argumentos: `ferroplay.exe video.mkv`.
@@ -76,8 +91,8 @@ sincronía de cada archivo. Lo guarda en `%APPDATA%\FerroPlay\settings.json`; el
 ## Pruebas
 
 `tests/codecs.rs` reproduce de principio a fin un archivo por cada combinación de códecs,
-`tests/resume.rs` comprueba que cada uno continúa donde se dejó y `tests/network.rs` la reproducción por
-HTTP. Para generar los archivos hace falta un FFmpeg con libx264, libx265, libvpx y SVT-AV1:
+`tests/resume.rs` comprueba que cada uno continúa donde se dejó, `tests/network.rs` la reproducción por
+HTTP y `tests/update.rs` la descarga de versiones nuevas. Para generar los archivos hace falta un FFmpeg con libx264, libx265, libvpx y SVT-AV1:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\make-samples.ps1 -Ffmpeg C:\ruta\ffmpeg.exe
@@ -92,6 +107,7 @@ Sin la carpeta `samples`, esas pruebas se omiten.
 - `src/player.rs`: estado y órdenes del reproductor.
 - `src/store.rs`: ajustes e historial en disco.
 - `src/instance.rs`: ventana única.
+- `src/update.rs`: búsqueda, descarga y comprobación de versiones nuevas.
 - `src/video.rs`: dibujo del vídeo con OpenGL.
 - `src/app.rs`, `src/widgets.rs`: interfaz.
 - `src/power.rs`: evita la suspensión durante la reproducción.

@@ -9,7 +9,7 @@ pub enum Launch {
 }
 
 #[cfg(windows)]
-pub use windows::{Server, claim};
+pub use windows::{Server, claim, mark_running};
 
 #[cfg(windows)]
 mod windows {
@@ -29,11 +29,20 @@ mod windows {
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    use windows_sys::w;
 
     const MAX_MESSAGE: u64 = 1 << 20;
 
     pub struct Server(File);
+
+    /// Marca que dura hasta que termina el proceso. El instalador de las actualizaciones espera a
+    /// que no quede ninguna antes de sustituir los archivos.
+    pub fn mark_running() {
+        // SAFETY: el nombre termina en cero y el descriptor de seguridad puede ser nulo.
+        unsafe { CreateMutexW(std::ptr::null(), 0, w!("FerroPlayAbierto")) };
+    }
 
     /// Un nombre por carpeta de datos, que ya es distinta para cada usuario.
     fn pipe_name() -> String {
@@ -161,6 +170,9 @@ mod windows {
         }
     }
 }
+
+#[cfg(not(windows))]
+pub fn mark_running() {}
 
 #[cfg(not(windows))]
 pub struct Server;

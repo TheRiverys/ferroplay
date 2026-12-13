@@ -17,6 +17,7 @@ use ferroplay::player::{
     has_extension,
 };
 use ferroplay::store::{Entry, Store, WindowSize};
+use ferroplay::update::{self, Status};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -34,6 +35,8 @@ const SAVE_EVERY: Duration = Duration::from_secs(30);
 /// Los archivos que llegan seguidos de otras instancias forman parte de la misma selección.
 const BURST: Duration = Duration::from_millis(1500);
 const MENU_RECENTS: usize = 10;
+/// Deja que termine el arranque antes de buscar actualizaciones.
+const UPDATE_DELAY: Duration = Duration::from_secs(5);
 const SUB_DELAY_STEP: f64 = 0.1;
 const AUDIO_DELAY_STEP: f64 = 0.05;
 const SPEEDS: &[f64] = &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
@@ -69,6 +72,13 @@ pub struct App {
     window_title: String,
     was_active: Instant,
     subtitle_lift: f32,
+    /// Sin valor si esta copia no se instaló con el instalador: entonces no puede actualizarse.
+    update: Option<Status>,
+    update_news: (Sender<Status>, Receiver<Status>),
+    /// La búsqueda la ha pedido el usuario, que espera una respuesta.
+    update_asked: bool,
+    /// Volver a abrir el programa después de actualizarlo.
+    reopen: bool,
 }
 
 /// Opción de menú que lo cierra también al activarla con el teclado o un lector de pantalla.
@@ -134,7 +144,13 @@ impl App {
         if !args.is_empty() {
             player.open(&args, false);
         }
-        Ok(Self {
+        let settings = &mut player.store.settings;
+        if !settings.version.is_empty() && settings.version != update::CURRENT {
+            player.notice = Some(format!("FerroPlay se ha actualizado a la versión {}.", update::CURRENT));
+        }
+        settings.version = update::CURRENT.into();
+        let search = settings.auto_update && update::is_due(settings.update_checked, update::now());
+        let mut app = Self {
             surface,
             player,
             steady,
@@ -151,7 +167,93 @@ impl App {
             window_title: String::new(),
             was_active: Instant::now(),
             subtitle_lift: 0.0,
-        })
+            update: update::installed().then_some(Status::Idle),
+            update_news: channel(),
+            update_asked: false,
+            reopen: false,
+        };
+        if search {
+            app.search_update(&cc.egui_ctx, UPDATE_DELAY);
+        }
+        Ok(app)
+    }
+
+    /// Busca y descarga la versión nueva en otro hilo.
+    fn search_update(&mut self, ctx: &egui::Context, delay: Duration) {
+        if !matches!(self.update, Some(Status::Idle | Status::Current | Status::Failed(_))) {
+            return;
+        }
+        self.update = Some(Status::Checking);
+        let (tx, ctx) = (self.update_news.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            update::run(&update::Source::github(), update::CURRENT, &update::download_dir(), |status| {
+                let _ = tx.send(status);
+                ctx.request_repaint_after(ONCE);
+            });
+        });
+    }
+
+    fn receive_update(&mut self) {
+        while let Ok(status) = self.update_news.1.try_recv() {
+            let asked = self.update_asked;
+            match &status {
+                Status::Current => {
+                    self.player.store.settings.update_checked = update::now();
+                    if asked {
+                        self.say(format!("FerroPlay {} es la última versión.", update::CURRENT));
+                    }
+                }
+                // Sin interrumpir un vídeo: el aviso sigue en el menú y en la pantalla inicial.
+                Status::Ready(new) if asked || self.player.state.idle => {
+                    self.say(format!("FerroPlay {} se instalará al cerrar el programa.", new.version));
+                }
+                Status::Failed(e) if asked => self.say(e.as_str()),
+                _ => {}
+            }
+            if matches!(status, Status::Current | Status::Ready(_) | Status::Failed(_)) {
+                self.update_asked = false;
+            }
+            self.update = Some(status);
+        }
+    }
+
+    fn update_menu(&mut self, ui: &mut Ui) {
+        let Some(status) = self.update.clone() else { return };
+        ui.separator();
+        match status {
+            Status::Ready(new) => {
+                if menu_item(ui, Button::new(format!("Reiniciar y actualizar a {}", new.version))) {
+                    self.restart(ui.ctx());
+                }
+            }
+            Status::Downloading(version, percent) => {
+                ui.add_enabled(false, Button::new(format!("Descargando {version} ({percent} %)…")));
+            }
+            Status::Checking if self.update_asked => {
+                ui.add_enabled(false, Button::new("Buscando actualizaciones…"));
+            }
+            _ => {
+                if menu_item(ui, Button::new(format!("Buscar actualizaciones ({})", update::CURRENT))) {
+                    self.update_asked = true;
+                    self.search_update(ui.ctx(), Duration::ZERO);
+                }
+            }
+        }
+        let auto = self.player.store.settings.auto_update;
+        if menu_item(ui, Button::selectable(auto, "Actualizar automáticamente")) {
+            self.player.store.settings.auto_update = !auto;
+            if !auto {
+                self.search_update(ui.ctx(), Duration::ZERO);
+            } else if matches!(self.update, Some(Status::Ready(_))) {
+                self.update = Some(Status::Idle);
+            }
+        }
+    }
+
+    fn restart(&mut self, ctx: &egui::Context) {
+        self.reopen = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     /// Abre el diálogo del sistema en otro hilo para no congelar el vídeo.
@@ -433,16 +535,17 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui, rect: Rect) {
-        const HEAD: f32 = 220.0;
         const ROW: f32 = 46.0;
+        let updatable = matches!(self.update, Some(Status::Ready(_)));
+        let head = if updatable { 256.0 } else { 220.0 };
         // Solo los recientes que caben por encima de la barra de controles.
-        let free = rect.height() - BAR_HEIGHT - HEAD - 60.0;
+        let free = rect.height() - BAR_HEIGHT - head - 60.0;
         let fits = (free / ROW).clamp(0.0, 5.0) as usize;
         let recent: Vec<Entry> = self.player.store.settings.history.iter().take(fits).cloned().collect();
 
         let list = if recent.is_empty() { 0.0 } else { 34.0 + ROW * recent.len() as f32 };
         let center = rect.center() - vec2(0.0, BAR_HEIGHT / 2.0);
-        let area = Rect::from_center_size(center, vec2(rect.width().min(480.0), HEAD + list));
+        let area = Rect::from_center_size(center, vec2(rect.width().min(480.0), head + list));
         ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)), |ui| {
             let (mark, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
             ui.painter().rect_filled(mark, 18.0, ACCENT);
@@ -459,6 +562,12 @@ impl App {
             }
             ui.add_space(6.0);
             ui.label(RichText::new("Ctrl+O").color(MUTED));
+            if let Some(Status::Ready(new)) = &self.update {
+                let text = format!("Reiniciar y actualizar a {}", new.version);
+                if ui.button(RichText::new(text).color(ACCENT)).clicked() {
+                    self.restart(ui.ctx());
+                }
+            }
             if recent.is_empty() {
                 return;
             }
@@ -647,6 +756,7 @@ impl App {
         if menu_item(ui, Button::selectable(self.show_info, "Información técnica")) {
             self.show_info = !self.show_info;
         }
+        self.update_menu(ui);
     }
     fn control_bar(&mut self, ui: &mut Ui, rect: Rect, fullscreen: bool) {
         ui.painter().rect_filled(rect, 0.0, PANEL.gamma_multiply(0.94));
@@ -898,6 +1008,7 @@ impl eframe::App for App {
         self.player.update();
         self.receive_picked();
         self.receive_delivered(ctx);
+        self.receive_update();
         self.update_title(ctx);
 
         let s = &self.player.state;
@@ -934,6 +1045,11 @@ impl eframe::App for App {
         // La salida de vídeo debe liberarse con el contexto OpenGL todavía activo.
         self.surface.lock().unwrap().take();
         crate::power::keep_awake(false, false);
+        if let Some(Status::Ready(new)) = &self.update
+            && let Err(e) = update::install(new, self.reopen)
+        {
+            eprintln!("No se pudo abrir el instalador de la actualización: {e}");
+        }
     }
 }
 
