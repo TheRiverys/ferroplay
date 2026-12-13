@@ -49,6 +49,8 @@ de administrador, y añade Nitela a «Abrir con». Windows no deja que un progra
 predeterminado por su cuenta: el último paso abre la página de Configuración donde se elige. El
 instalador no está firmado, así que Windows puede mostrar un aviso al abrirlo.
 
+El logotipo se dibuja con `scripts\make-icon.ps1`, que genera los dos archivos de `assets`.
+
 Si encuentra FerroPlay, lo desinstala y conserva sus ajustes y su historial.
 
 ## Actualizaciones

@@ -554,8 +554,7 @@ impl App {
         let area = Rect::from_center_size(center, vec2(rect.width().min(480.0), head + list));
         ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)), |ui| {
             let (mark, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
-            ui.painter().rect_filled(mark, 18.0, ACCENT);
-            widgets::paint_icon(ui.painter(), Icon::Play, mark.center(), 1.9, BACKGROUND);
+            widgets::paint_logo(ui.painter(), mark);
             ui.add_space(16.0);
             ui.label(RichText::new(tr::drop_hint()).size(19.0).color(TEXT));
             ui.add_space(14.0);

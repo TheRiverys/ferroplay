@@ -2,19 +2,21 @@
 
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use nitela::player::{Chapter, MAX_VOLUME, State, format_time};
 use nitela::store::Entry;
 use nitela::tr;
+use std::f32::consts::TAU;
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(13, 14, 16);
-pub const PANEL: Color32 = Color32::from_rgb(24, 25, 28);
-pub const HOVER: Color32 = Color32::from_rgb(46, 47, 52);
-pub const LINE: Color32 = Color32::from_rgb(58, 59, 64);
-pub const TEXT: Color32 = Color32::from_rgb(238, 236, 232);
-pub const MUTED: Color32 = Color32::from_rgb(163, 160, 153);
-pub const ACCENT: Color32 = Color32::from_rgb(240, 122, 60);
+pub const BACKGROUND: Color32 = Color32::from_rgb(12, 20, 22);
+pub const PANEL: Color32 = Color32::from_rgb(20, 32, 35);
+pub const HOVER: Color32 = Color32::from_rgb(36, 54, 58);
+pub const LINE: Color32 = Color32::from_rgb(48, 69, 74);
+const CACHED: Color32 = Color32::from_rgb(86, 112, 117);
+pub const TEXT: Color32 = Color32::from_rgb(232, 240, 239);
+pub const MUTED: Color32 = Color32::from_rgb(151, 171, 173);
+pub const ACCENT: Color32 = Color32::from_rgb(94, 214, 195);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
@@ -30,6 +32,32 @@ pub enum Icon {
     Fullscreen,
     ExitFullscreen,
     Close,
+}
+
+/// Dibuja el logotipo, con las mismas medidas que `scripts/make-icon.ps1`.
+pub fn paint_logo(p: &Painter, rect: Rect) {
+    const WHITE: Color32 = Color32::from_rgb(242, 251, 249);
+    const LIGHT: Color32 = Color32::from_rgb(127, 230, 210);
+    // El cuadro ocupa de 8 a 248.
+    let scale = rect.width() / 240.0;
+    p.rect_filled(rect, 60.0 * scale, Color32::from_rgb(14, 106, 117));
+    // Figura que pasa a una distancia `radius` de los puntos, dados en el sentido de las agujas del reloj.
+    let rounded = |points: &[Pos2], radius: f32, color: Color32| {
+        let n = points.len();
+        let outline = (0..n).flat_map(|i| {
+            let arrives = (points[i] - points[(i + n - 1) % n]).angle();
+            let turn = ((points[(i + 1) % n] - points[i]).angle() - arrives).rem_euclid(TAU);
+            (0..=8).map(move |step| {
+                let a = arrives - TAU / 4.0 + turn * step as f32 / 8.0;
+                rect.min + (points[i] + radius * Vec2::angled(a) - pos2(8.0, 8.0)) * scale
+            })
+        });
+        p.add(Shape::convex_polygon(outline.collect(), color, Stroke::NONE));
+    };
+    rounded(&[pos2(62.0, 74.0), pos2(142.0, 128.0), pos2(62.0, 182.0)], 10.0, WHITE);
+    rounded(&[pos2(168.0, 84.0), pos2(192.0, 64.0)], 8.0, LIGHT);
+    rounded(&[pos2(180.0, 128.0), pos2(210.0, 128.0)], 8.0, LIGHT);
+    rounded(&[pos2(168.0, 172.0), pos2(192.0, 192.0)], 8.0, LIGHT);
 }
 
 /// Dibuja un icono en una cuadrícula de 20×20 centrada en `center`.
@@ -249,7 +277,7 @@ pub fn timeline(ui: &mut Ui, state: &State, dragged: &mut Option<f64>) -> Option
 
     let x_of = |t: f64| egui::lerp(track.x_range(), (t / duration).clamp(0.0, 1.0) as f32);
     let until = |t: f64| Rect::from_min_max(track.min, pos2(x_of(t), track.max.y));
-    p.rect_filled(until(state.cached_until), 3.0, Color32::from_gray(96));
+    p.rect_filled(until(state.cached_until), 3.0, CACHED);
     p.rect_filled(until(shown), 3.0, ACCENT);
     for chapter in state.chapters.iter().filter(|c| c.time > 0.0) {
         p.vline(x_of(chapter.time), track.y_range(), Stroke::new(2.0, BACKGROUND));
