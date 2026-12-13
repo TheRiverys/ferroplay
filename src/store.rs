@@ -34,13 +34,27 @@ pub struct Settings {
     /// Identificador de libmpv; sin valor, el dispositivo predeterminado del sistema.
     pub audio_device: Option<String>,
     pub window: Option<WindowSize>,
+    pub auto_update: bool,
+    /// Cuándo se comprobó por última vez que no había versiones nuevas, en segundos desde 1970.
+    pub update_checked: u64,
+    /// Última versión de FerroPlay que se ha usado.
+    pub version: String,
     /// Del más reciente al más antiguo.
     pub history: Vec<Entry>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100.0, sub_scale: 1.0, audio_device: None, window: None, history: Vec::new() }
+        Self {
+            volume: 100.0,
+            sub_scale: 1.0,
+            audio_device: None,
+            window: None,
+            auto_update: true,
+            update_checked: 0,
+            version: String::new(),
+            history: Vec::new(),
+        }
     }
 }
 

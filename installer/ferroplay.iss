@@ -36,6 +36,7 @@ Name: "escritorio"; Description: "Crear un acceso directo en el escritorio"; Fla
 [Files]
 Source: "{#Binaries}\ferroplay.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Binaries}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Binaries}\bibliotecas-rust.txt"; DestDir: "{app}\licencias"; Flags: ignoreversion
 Source: "licencias\*"; DestDir: "{app}\licencias"; Flags: ignoreversion
 
 [Icons]
@@ -77,6 +78,58 @@ Filename: "ms-settings:defaultapps?registeredAppUser=FerroPlay"; Description: "E
 Filename: "{app}\ferroplay.exe"; Description: "Abrir FerroPlay"; Flags: nowait postinstall skipifsilent unchecked
 
 [Code]
+{ FerroPlay lanza el instalador con /ACTUALIZAR justo antes de cerrarse. }
+function Actualizando: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/ACTUALIZAR') = 0 then
+      Result := True;
+end;
+
+{ Indica si la marca desaparece antes de que pasen esos segundos. }
+function Desaparece(Marca: String; Segundos: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to Segundos * 10 do
+    if CheckForMutexes(Marca) then
+      Sleep(100);
+  Result := not CheckForMutexes(Marca);
+end;
+
+{ Espera a que se cierre y, si se ha vuelto a abrir, lo deja para la próxima vez. }
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if not Actualizando then
+    Exit;
+  if CheckForMutexes('FerroPlayActualizando') then
+  begin
+    { Ya se encarga otro instalador. }
+    Desaparece('FerroPlayActualizando', 60);
+    Result := False;
+  end
+  else
+  begin
+    CreateMutex('FerroPlayActualizando');
+    Result := Desaparece('FerroPlayAbierto', 30);
+  end;
+end;
+
+{ Vuelve a abrir el programa, también si la actualización ha fallado. }
+procedure DeinitializeSetup;
+var
+  Programa: String;
+  Codigo: Integer;
+begin
+  Programa := ExpandConstant('{param:REABRIR}');
+  if Programa <> '' then
+    Exec(Programa, '', '', SW_SHOWNORMAL, ewNoWait, Codigo);
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Data: String;

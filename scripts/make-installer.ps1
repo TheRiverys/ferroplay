@@ -14,6 +14,20 @@ try {
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
     $binaries = (Resolve-Path (Join-Path $target 'release')).Path
     if (-not (Test-Path "$binaries\libmpv-2.dll")) { throw 'Falta libmpv-2.dll: ejecuta scripts\get-libmpv.ps1.' }
+    # Las licencias de las bibliotecas de Rust obligan a acompañar el programa con sus textos.
+    $metadata = cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudieron consultar las dependencias.' }
+    $texts = [ordered]@{}
+    foreach ($package in $metadata.packages | Where-Object name -ne 'ferroplay') {
+        $files = Get-ChildItem (Split-Path $package.manifest_path) -Recurse -Depth 1 -File |
+            Where-Object Name -Match '^(LICEN[SC]E|COPYING|NOTICE|UNLICENSE|OFL|UFL|Hack-Regular\.txt|.*license\.txt)'
+        $text = ($files | ForEach-Object { [IO.File]::ReadAllText($_.FullName).Trim() }) -join "`r`n`r`n"
+        $texts[$text] += @("$($package.name) $($package.version) ($($package.license))")
+    }
+    $line = '=' * 80
+    $sections = $texts.Keys | ForEach-Object { "$line`r`n$($texts[$_] -join "`r`n")`r`n$line`r`n`r`n$_`r`n" }
+    [IO.File]::WriteAllText("$binaries\bibliotecas-rust.txt", ($sections -join "`r`n"))
+
     $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
     & $Iscc /Qp "/DVersion=$version" "/DBinaries=$binaries" installer\ferroplay.iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup no ha podido crear el instalador.' }

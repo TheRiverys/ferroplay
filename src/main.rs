@@ -11,6 +11,7 @@ use ferroplay::store::{Store, data_dir};
 use instance::Launch;
 
 fn main() {
+    instance::mark_running();
     let args: Vec<String> = std::env::args().skip(1).map(app::resolve_argument).collect();
     let server = match instance::claim(&args) {
         Launch::Main(server) => server,
