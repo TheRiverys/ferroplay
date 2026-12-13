@@ -41,14 +41,14 @@ mod windows {
     /// que no quede ninguna antes de sustituir los archivos.
     pub fn mark_running() {
         // SAFETY: el nombre termina en cero y el descriptor de seguridad puede ser nulo.
-        unsafe { CreateMutexW(std::ptr::null(), 0, w!("FerroPlayAbierto")) };
+        unsafe { CreateMutexW(std::ptr::null(), 0, w!("NitelaAbierto")) };
     }
 
     /// Un nombre por carpeta de datos, que ya es distinta para cada usuario.
     fn pipe_name() -> String {
         let mut hasher = DefaultHasher::new();
-        ferroplay::store::data_dir().hash(&mut hasher);
-        format!(r"\\.\pipe\ferroplay-{:016x}", hasher.finish())
+        nitela::store::data_dir().hash(&mut hasher);
+        format!(r"\\.\pipe\nitela-{:016x}", hasher.finish())
     }
 
     fn create(name: &str) -> Option<Server> {
@@ -148,7 +148,7 @@ mod windows {
         /// Como al abrir varios vídeos a la vez desde el Explorador.
         #[test]
         fn one_window_receives_every_file() {
-            let name = format!(r"\\.\pipe\ferroplay-prueba-{}", std::process::id());
+            let name = format!(r"\\.\pipe\nitela-prueba-{}", std::process::id());
             let Launch::Main(Some(server)) = claim_as(&name, &file(0)) else {
                 panic!("debía ser la principal")
             };

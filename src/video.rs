@@ -5,7 +5,7 @@
 use eframe::egui::PaintCallbackInfo;
 use eframe::egui_glow::Painter;
 use eframe::glow::{self, HasContext as _};
-use ferroplay::mpv::RenderContext;
+use nitela::mpv::RenderContext;
 use std::sync::Arc;
 
 pub struct VideoSurface {

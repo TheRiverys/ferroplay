@@ -1,4 +1,4 @@
-﻿# Compila FerroPlay y genera su instalador en dist/. Necesita Inno Setup 6.
+﻿# Compila Nitela y genera su instalador en dist/. Necesita Inno Setup 6.
 param([string]$Iscc)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -18,7 +18,7 @@ try {
     $metadata = cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'No se pudieron consultar las dependencias.' }
     $texts = [ordered]@{}
-    foreach ($package in $metadata.packages | Where-Object name -ne 'ferroplay') {
+    foreach ($package in $metadata.packages | Where-Object name -ne 'nitela') {
         $files = Get-ChildItem (Split-Path $package.manifest_path) -Recurse -Depth 1 -File |
             Where-Object Name -Match '^(LICEN[SC]E|COPYING|NOTICE|UNLICENSE|OFL|UFL|Hack-Regular\.txt|.*license\.txt)'
         $text = ($files | ForEach-Object { [IO.File]::ReadAllText($_.FullName).Trim() }) -join "`r`n`r`n"
@@ -28,10 +28,26 @@ try {
     $sections = $texts.Keys | ForEach-Object { "$line`r`n$($texts[$_] -join "`r`n")`r`n$line`r`n`r`n$_`r`n" }
     [IO.File]::WriteAllText("$binaries\bibliotecas-rust.txt", ($sections -join "`r`n"))
 
+    # Idiomas del instalador, con los mismos archivos que el programa. Lo que falte se muestra en español.
+    $read = { param($path) [IO.File]::ReadAllText($path) | ConvertFrom-Json }
+    $base = & $read "$root\locales\es.json"
+    $languages = @('[Languages]')
+    $messages = @('[CustomMessages]')
+    foreach ($file in Get-ChildItem locales\*.json | Sort-Object { $_.BaseName -ne 'es' }, BaseName) {
+        $locale = & $read $file.FullName
+        $name = $file.BaseName -replace '-', '_'
+        $languages += "Name: `"$name`"; MessagesFile: `"compiler:$($locale.inno_setup)`""
+        foreach ($key in $base.installer.PSObject.Properties.Name) {
+            $text = if ($locale.installer.$key) { $locale.installer.$key } else { $base.installer.$key }
+            $messages += "$name.$key=$($text -replace '\r?\n', '%n')"
+        }
+    }
+    [IO.File]::WriteAllLines("$binaries\languages.iss", $languages + $messages, (New-Object Text.UTF8Encoding $true))
+
     $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-    & $Iscc /Qp "/DVersion=$version" "/DBinaries=$binaries" installer\ferroplay.iss
+    & $Iscc /Qp "/DVersion=$version" "/DBinaries=$binaries" installer\nitela.iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup no ha podido crear el instalador.' }
-    Write-Output "Listo: dist\FerroPlay-$version-instalador.exe"
+    Write-Output "Listo: dist\Nitela-$version-setup.exe"
 } finally {
     Pop-Location
 }

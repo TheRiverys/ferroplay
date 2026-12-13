@@ -11,13 +11,14 @@ use eframe::egui::{
     pos2, vec2,
 };
 use eframe::egui_glow;
-use ferroplay::mpv::{Mpv, RenderContext, Value};
-use ferroplay::player::{
-    BASE_OPTIONS, MEDIA_EXTENSIONS, Player, SUBTITLE_EXTENSIONS, codec_name, decimal, format_time,
-    has_extension,
+use nitela::NAME;
+use nitela::mpv::{Mpv, RenderContext, Value};
+use nitela::player::{
+    BASE_OPTIONS, MEDIA_EXTENSIONS, Player, SUBTITLE_EXTENSIONS, codec_name, format_time, has_extension,
 };
-use ferroplay::store::{Entry, Store, WindowSize};
-use ferroplay::update::{self, Status};
+use nitela::store::{Entry, Store, WindowSize};
+use nitela::tr::{self, LANGUAGES, decimal};
+use nitela::update::{self, Status};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -91,7 +92,11 @@ fn menu_item(ui: &mut Ui, button: Button<'_>) -> bool {
 }
 
 fn speed_text(speed: f64) -> String {
-    format!("{}×", speed.to_string().replace('.', ","))
+    format!("{}×", speed.to_string().replace('.', tr::decimal_separator()))
+}
+
+fn seconds_text(value: f64, digits: usize) -> String {
+    tr::seconds(decimal(value, digits))
 }
 
 fn path_text(path: &Path) -> String {
@@ -121,8 +126,8 @@ impl App {
         let notify = move || ctx.request_repaint_after(if waits.load(Relaxed) { EVENT_DELAY } else { ONCE });
         let (mpv, events) = Mpv::new(&options, Some(Box::new(notify)))?;
 
-        let gl = cc.gl.clone().ok_or("No hay contexto OpenGL.")?;
-        let loader = cc.get_proc_address.clone().ok_or("No se puede acceder a las funciones de OpenGL.")?;
+        let gl = cc.gl.clone().ok_or_else(tr::error_opengl)?;
+        let loader = cc.get_proc_address.clone().ok_or_else(tr::error_opengl)?;
         let surface = Arc::new(Mutex::new(None));
         let mut player = Player::new(Arc::clone(&mpv), events, store)?;
         let (ctx, slot) = (cc.egui_ctx.clone(), Arc::clone(&surface));
@@ -146,7 +151,7 @@ impl App {
         }
         let settings = &mut player.store.settings;
         if !settings.version.is_empty() && settings.version != update::CURRENT {
-            player.notice = Some(format!("FerroPlay se ha actualizado a la versión {}.", update::CURRENT));
+            player.notice = Some(tr::update_done(update::CURRENT));
         }
         settings.version = update::CURRENT.into();
         let search = settings.auto_update && update::is_due(settings.update_checked, update::now());
@@ -201,12 +206,12 @@ impl App {
                 Status::Current => {
                     self.player.store.settings.update_checked = update::now();
                     if asked {
-                        self.say(format!("FerroPlay {} es la última versión.", update::CURRENT));
+                        self.say(tr::update_current(update::CURRENT));
                     }
                 }
                 // Sin interrumpir un vídeo: el aviso sigue en el menú y en la pantalla inicial.
                 Status::Ready(new) if asked || self.player.state.idle => {
-                    self.say(format!("FerroPlay {} se instalará al cerrar el programa.", new.version));
+                    self.say(tr::update_ready(&new.version));
                 }
                 Status::Failed(e) if asked => self.say(e.as_str()),
                 _ => {}
@@ -223,25 +228,25 @@ impl App {
         ui.separator();
         match status {
             Status::Ready(new) => {
-                if menu_item(ui, Button::new(format!("Reiniciar y actualizar a {}", new.version))) {
+                if menu_item(ui, Button::new(tr::update_restart(&new.version))) {
                     self.restart(ui.ctx());
                 }
             }
             Status::Downloading(version, percent) => {
-                ui.add_enabled(false, Button::new(format!("Descargando {version} ({percent} %)…")));
+                ui.add_enabled(false, Button::new(tr::update_downloading(tr::percent(percent), version)));
             }
             Status::Checking if self.update_asked => {
-                ui.add_enabled(false, Button::new("Buscando actualizaciones…"));
+                ui.add_enabled(false, Button::new(tr::update_checking()));
             }
             _ => {
-                if menu_item(ui, Button::new(format!("Buscar actualizaciones ({})", update::CURRENT))) {
+                if menu_item(ui, Button::new(tr::update_search(update::CURRENT))) {
                     self.update_asked = true;
                     self.search_update(ui.ctx(), Duration::ZERO);
                 }
             }
         }
         let auto = self.player.store.settings.auto_update;
-        if menu_item(ui, Button::selectable(auto, "Actualizar automáticamente")) {
+        if menu_item(ui, Button::selectable(auto, tr::update_auto())) {
             self.player.store.settings.auto_update = !auto;
             if !auto {
                 self.search_update(ui.ctx(), Duration::ZERO);
@@ -267,11 +272,13 @@ impl App {
             let dialog = rfd::FileDialog::new();
             let paths: Option<Vec<PathBuf>> = match picker {
                 Picker::Open | Picker::Append => dialog
-                    .add_filter("Vídeo y audio", MEDIA_EXTENSIONS)
-                    .add_filter("Todos los archivos", &["*"])
+                    .add_filter(tr::filter_media(), MEDIA_EXTENSIONS)
+                    .add_filter(tr::filter_all(), &["*"])
                     .pick_files(),
                 Picker::Folder => dialog.pick_folder().map(|p| vec![p]),
-                Picker::Subtitle => dialog.add_filter("Subtítulos", SUBTITLE_EXTENSIONS).pick_files(),
+                Picker::Subtitle => {
+                    dialog.add_filter(tr::filter_subtitles(), SUBTITLE_EXTENSIONS).pick_files()
+                }
             };
             let paths = paths.unwrap_or_default().iter().map(|p| path_text(p)).collect();
             let _ = tx.send((picker, paths));
@@ -321,7 +328,7 @@ impl App {
         if !media.is_empty() {
             self.player.open_with_subtitles(&texts(media), texts(subs));
         } else if self.player.state.idle {
-            self.say("Abre primero un vídeo y arrastra después los subtítulos.");
+            self.say(tr::subtitles_need_video());
         } else {
             self.add_subtitles(&texts(subs));
         }
@@ -333,20 +340,19 @@ impl App {
 
     fn set_speed(&mut self, speed: f64) {
         self.player.set_speed(speed);
-        self.say(format!("Velocidad: {}", speed_text(self.player.state.speed)));
+        self.say(tr::speed_is(speed_text(self.player.state.speed)));
     }
 
     fn change_volume(&mut self, delta: f64) {
         self.player.set_volume(self.player.state.volume + delta);
-        self.say(format!("Volumen: {:.0} %", self.player.state.volume));
+        self.say(tr::volume_is(tr::percent(self.player.state.volume.round())));
     }
 
     /// Pasa a la pista siguiente; los subtítulos incluyen el paso «desactivados».
     fn cycle_track(&mut self, kind: &str, property: &str) {
         let tracks: Vec<_> = self.player.state.tracks_of(kind).cloned().collect();
         if tracks.is_empty() {
-            let what = if kind == "sub" { "subtítulos" } else { "pistas de audio" };
-            return self.say(format!("Este archivo no tiene {what}."));
+            return self.say(if kind == "sub" { tr::subtitles_none() } else { tr::audio_none() });
         }
         let next = tracks.iter().position(|t| t.selected).map_or(0, |i| i + 1);
         match tracks.get(next).or(if kind == "audio" { tracks.first() } else { None }) {
@@ -356,7 +362,7 @@ impl App {
             }
             None => {
                 self.player.set_text(property, "no");
-                self.say("Subtítulos desactivados");
+                self.say(tr::subtitles_turned_off());
             }
         }
     }
@@ -440,11 +446,11 @@ impl App {
         for (key, sign) in [(Key::G, -1.0), (Key::H, 1.0)] {
             if pressed(Modifiers::SHIFT, key) {
                 self.player.set_audio_delay(self.player.state.audio_delay + sign * AUDIO_DELAY_STEP);
-                self.say(format!("Retardo del audio: {} s", decimal(self.player.state.audio_delay, 2)));
+                self.say(tr::audio_delay_is(seconds_text(self.player.state.audio_delay, 2)));
             }
             if plain(key) {
                 self.player.set_sub_delay(self.player.state.sub_delay + sign * SUB_DELAY_STEP);
-                self.say(format!("Retardo de los subtítulos: {} s", decimal(self.player.state.sub_delay, 1)));
+                self.say(tr::subtitles_delay_is(seconds_text(self.player.state.sub_delay, 1)));
             }
         }
         if plain(Key::Plus) || plain(Key::CloseBracket) {
@@ -495,9 +501,9 @@ impl App {
     fn update_title(&mut self, ctx: &egui::Context) {
         let state = &self.player.state;
         let title = if state.idle || state.title.is_empty() {
-            "FerroPlay".to_owned()
+            NAME.to_owned()
         } else {
-            format!("{} – FerroPlay", state.title)
+            format!("{} – {NAME}", state.title)
         };
         if title != self.window_title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
@@ -551,9 +557,9 @@ impl App {
             ui.painter().rect_filled(mark, 18.0, ACCENT);
             widgets::paint_icon(ui.painter(), Icon::Play, mark.center(), 1.9, BACKGROUND);
             ui.add_space(16.0);
-            ui.label(RichText::new("Arrastra aquí un vídeo o una canción").size(19.0).color(TEXT));
+            ui.label(RichText::new(tr::drop_hint()).size(19.0).color(TEXT));
             ui.add_space(14.0);
-            let open = Button::new(RichText::new("Abrir archivo").size(15.0).color(BACKGROUND).strong())
+            let open = Button::new(RichText::new(tr::open_file()).size(15.0).color(BACKGROUND).strong())
                 .fill(ACCENT)
                 .corner_radius(8)
                 .min_size(vec2(150.0, 38.0));
@@ -561,10 +567,10 @@ impl App {
                 self.pick(ui.ctx(), Picker::Open);
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("Ctrl+O").color(MUTED));
+            ui.label(RichText::new(tr::open_file_shortcut()).color(MUTED));
             if let Some(Status::Ready(new)) = &self.update {
-                let text = format!("Reiniciar y actualizar a {}", new.version);
-                if ui.button(RichText::new(text).color(ACCENT)).clicked() {
+                let text = RichText::new(tr::update_restart(&new.version)).color(ACCENT);
+                if ui.button(text).clicked() {
                     self.restart(ui.ctx());
                 }
             }
@@ -574,11 +580,11 @@ impl App {
             ui.add_space(10.0);
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new("Recientes").color(MUTED));
+                ui.label(RichText::new(tr::recent()).color(MUTED));
                 for entry in &recent {
                     let row = widgets::recent_row(ui, entry, ROW - 2.0);
                     Popup::context_menu(&row).show(|ui| {
-                        if ui.button("Quitar de recientes").clicked() {
+                        if ui.button(tr::recent_remove()).clicked() {
                             self.player.store.settings.forget(&entry.path);
                         }
                     });
@@ -592,7 +598,7 @@ impl App {
 
     fn open_recent(&mut self, entry: &Entry) {
         if !entry.path.contains("://") && !Path::new(&entry.path).exists() {
-            self.say(format!("Ya no se encuentra «{}». Se quita de recientes.", widgets::entry_title(entry)));
+            self.say(tr::recent_missing(widgets::entry_title(entry)));
             self.player.store.settings.forget(&entry.path);
             return;
         }
@@ -611,30 +617,29 @@ impl App {
         let s = &self.player.state;
         let mut lines = vec![s.title.clone()];
         if let Some(v) = s.selected("video") {
-            lines.push(format!(
-                "Vídeo: {} · {:.0}×{:.0} · {} fps",
+            lines.push(tr::info_video(format!(
+                "{} · {:.0}×{:.0} · {}",
                 v.codec.as_deref().map(codec_name).unwrap_or_default(),
                 s.width,
                 s.height,
-                decimal(s.fps, 2)
-            ));
-            let decoder = match s.hwdec.as_str() {
-                "" | "no" => "por software".to_owned(),
-                name => format!("por hardware ({name})"),
-            };
-            lines.push(format!("Decodificación: {decoder}"));
+                tr::fps(decimal(s.fps, 2))
+            )));
+            lines.push(match s.hwdec.as_str() {
+                "" | "no" => tr::info_software().to_owned(),
+                name => tr::info_hardware(name),
+            });
             if matches!(s.gamma.as_str(), "pq" | "hlg") {
-                lines.push(format!("HDR ({}) convertido a SDR", s.gamma.to_uppercase()));
+                lines.push(tr::info_hdr(s.gamma.to_uppercase()));
             }
-            lines.push(format!("Fotogramas perdidos: {:.0}", s.dropped));
+            lines.push(tr::info_dropped(s.dropped));
         }
         if let Some(a) = s.selected("audio") {
-            lines.push(format!(
-                "Audio: {} · {} · {} kHz",
+            lines.push(tr::info_audio(format!(
+                "{} · {} · {} kHz",
                 a.codec.as_deref().map(codec_name).unwrap_or_default(),
                 a.channels.as_deref().unwrap_or("?"),
                 decimal(a.sample_rate / 1000.0, 1)
-            ));
+            )));
         }
         let p = ui.painter();
         let galley = p.layout(lines.join("\n"), FontId::proportional(14.0), TEXT, rect.width() - 56.0);
@@ -658,19 +663,19 @@ impl App {
         if !self.player.state.idle {
             self.track_list(ui, "audio", "aid");
             let delay = self.player.state.audio_delay;
-            let text = format!("{} s", decimal(delay, 2));
-            let hints = ["Adelantar el audio (Mayús+G)", "Retrasar el audio (Mayús+H)"];
-            match widgets::stepper(ui, "Sincronía", &text, hints) {
+            let text = seconds_text(delay, 2);
+            let hints = [tr::audio_earlier(), tr::audio_later()];
+            match widgets::stepper(ui, tr::sync(), &text, hints) {
                 Some(Step::By(n)) => self.player.set_audio_delay(delay + n * AUDIO_DELAY_STEP),
                 Some(Step::Reset) => self.player.set_audio_delay(0.0),
                 None => {}
             }
             ui.separator();
         }
-        ui.label("Salida de audio");
+        ui.label(tr::audio_output());
         let devices = self.player.state.audio_devices.clone();
         let chosen = self.player.store.settings.audio_device.clone();
-        if ui.selectable_label(chosen.is_none(), "Predeterminada de Windows").clicked() {
+        if ui.selectable_label(chosen.is_none(), tr::audio_output_default()).clicked() {
             self.player.set_audio_device(None);
             ui.close();
         }
@@ -682,34 +687,35 @@ impl App {
             }
         }
         if chosen.is_some_and(|c| devices.iter().all(|d| d.name != c)) {
-            ui.label("La salida elegida no está conectada:\nse usa la predeterminada.");
+            ui.label(tr::audio_output_missing());
         }
     }
 
     fn subtitle_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(260.0);
         let none = self.player.state.selected("sub").is_none();
-        if ui.selectable_label(none, "Desactivados").clicked() {
+        if ui.selectable_label(none, tr::subtitles_off()).clicked() {
             self.player.set_text("sid", "no");
             ui.close();
         }
         self.track_list(ui, "sub", "sid");
-        if ui.button("Añadir subtítulos…").clicked() {
+        if ui.button(tr::subtitles_add()).clicked() {
             self.pick(ui.ctx(), Picker::Subtitle);
             ui.close();
         }
         ui.separator();
         let delay = self.player.state.sub_delay;
-        let text = format!("{} s", decimal(delay, 1));
-        let hints = ["Mostrar antes (G)", "Mostrar después (H)"];
-        match widgets::stepper(ui, "Sincronía", &text, hints) {
+        let text = seconds_text(delay, 1);
+        let hints = [tr::subtitles_earlier(), tr::subtitles_later()];
+        match widgets::stepper(ui, tr::sync(), &text, hints) {
             Some(Step::By(n)) => self.player.set_sub_delay(delay + n * SUB_DELAY_STEP),
             Some(Step::Reset) => self.player.set_sub_delay(0.0),
             None => {}
         }
         let scale = self.player.store.settings.sub_scale;
-        let text = format!("{:.0} %", scale * 100.0);
-        match widgets::stepper(ui, "Tamaño", &text, ["Más pequeños", "Más grandes"]) {
+        let text = tr::percent((scale * 100.0).round());
+        let hints = [tr::subtitles_smaller(), tr::subtitles_larger()];
+        match widgets::stepper(ui, tr::subtitles_size(), &text, hints) {
             Some(Step::By(n)) => self.player.set_sub_scale(scale + n * 0.1),
             Some(Step::Reset) => self.player.set_sub_scale(1.0),
             None => {}
@@ -727,37 +733,56 @@ impl App {
             }
         }
         ui.separator();
-        if menu_item(ui, Button::new("Borrar historial")) {
+        if menu_item(ui, Button::new(tr::history_clear())) {
             self.player.clear_history();
-            self.say("Historial borrado");
+            self.say(tr::history_cleared());
         }
     }
 
     fn more_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(230.0);
-        if menu_item(ui, Button::new("Abrir archivo…")) {
+        if menu_item(ui, Button::new(tr::menu_open_file())) {
             self.pick(ui.ctx(), Picker::Open);
         }
-        if menu_item(ui, Button::new("Abrir carpeta…")) {
+        if menu_item(ui, Button::new(tr::menu_open_folder())) {
             self.pick(ui.ctx(), Picker::Folder);
         }
-        if menu_item(ui, Button::new("Abrir dirección de red…")) {
+        if menu_item(ui, Button::new(tr::menu_open_url())) {
             self.url = Some(String::new());
         }
         let has_history = !self.player.store.settings.history.is_empty();
         ui.add_enabled_ui(has_history, |ui| {
-            ui.menu_button("Abrir reciente", |ui| self.recent_menu(ui));
+            ui.menu_button(tr::menu_open_recent(), |ui| self.recent_menu(ui));
         });
         ui.separator();
         let looping = self.player.state.loop_file;
-        if menu_item(ui, Button::selectable(looping, "Repetir este archivo")) {
+        if menu_item(ui, Button::selectable(looping, tr::menu_repeat())) {
             self.player.set_text("loop-file", if looping { "no" } else { "inf" });
         }
-        if menu_item(ui, Button::selectable(self.show_info, "Información técnica")) {
+        if menu_item(ui, Button::selectable(self.show_info, tr::menu_info())) {
             self.show_info = !self.show_info;
+        }
+        if LANGUAGES.len() > 1 {
+            ui.menu_button(tr::language(), |ui| self.language_menu(ui));
         }
         self.update_menu(ui);
     }
+
+    fn language_menu(&mut self, ui: &mut Ui) {
+        let setting = &mut self.player.store.settings.language;
+        let mut chosen = setting.as_deref();
+        let auto = std::iter::once((None, tr::language_auto()));
+        for (code, name) in auto.chain(LANGUAGES.iter().map(|(code, name)| (Some(*code), *name))) {
+            if menu_item(ui, Button::selectable(setting.as_deref() == code, name)) {
+                chosen = code;
+            }
+        }
+        if chosen != setting.as_deref() {
+            tr::choose(chosen);
+            *setting = chosen.map(str::to_owned);
+        }
+    }
+
     fn control_bar(&mut self, ui: &mut Ui, rect: Rect, fullscreen: bool) {
         ui.painter().rect_filled(rect, 0.0, PANEL.gamma_multiply(0.94));
         // Evita que los clics sobre el fondo de la barra lleguen al vídeo.
@@ -784,9 +809,9 @@ impl App {
             (s.idle, s.paused, s.eof, s.muted)
         };
         let (icon, label) = match (eof, paused || idle) {
-            (true, _) => (Icon::Replay, "Volver a ver (Espacio)"),
-            (_, true) => (Icon::Play, "Reproducir (Espacio)"),
-            _ => (Icon::Pause, "Pausar (Espacio)"),
+            (true, _) => (Icon::Replay, tr::replay()),
+            (_, true) => (Icon::Play, tr::play()),
+            _ => (Icon::Pause, tr::pause()),
         };
         if icon_button(ui, icon, label, 42.0, false).clicked() {
             if idle {
@@ -796,17 +821,16 @@ impl App {
             }
         }
         ui.add_enabled_ui(!idle, |ui| {
-            if icon_button(ui, Icon::Previous, "Anterior (P)", 34.0, false).clicked() {
+            if icon_button(ui, Icon::Previous, tr::previous(), 34.0, false).clicked() {
                 self.player.previous();
             }
         });
         ui.add_enabled_ui(self.player.has_next(), |ui| {
-            if icon_button(ui, Icon::Next, "Siguiente (N)", 34.0, false).clicked() {
+            if icon_button(ui, Icon::Next, tr::next(), 34.0, false).clicked() {
                 self.player.next();
             }
         });
-        let (icon, label) =
-            if muted { (Icon::Muted, "Activar sonido (M)") } else { (Icon::Volume, "Silenciar (M)") };
+        let (icon, label) = if muted { (Icon::Muted, tr::unmute()) } else { (Icon::Volume, tr::mute()) };
         if icon_button(ui, icon, label, 34.0, false).clicked() {
             self.player.toggle_mute();
         }
@@ -825,19 +849,19 @@ impl App {
     /// Botones de la derecha, en orden inverso.
     fn options(&mut self, ui: &mut Ui, fullscreen: bool) {
         let (icon, label) = if fullscreen {
-            (Icon::ExitFullscreen, "Salir de pantalla completa (F)")
+            (Icon::ExitFullscreen, tr::fullscreen_exit())
         } else {
-            (Icon::Fullscreen, "Pantalla completa (F)")
+            (Icon::Fullscreen, tr::fullscreen())
         };
         if icon_button(ui, icon, label, 34.0, false).clicked() {
             Self::toggle_fullscreen(ui.ctx());
         }
-        let more = icon_button(ui, Icon::More, "Más opciones", 34.0, false);
+        let more = icon_button(ui, Icon::More, tr::more_options(), 34.0, false);
         Popup::menu(&more).show(|ui| self.more_menu(ui));
-        if icon_button(ui, Icon::Playlist, "Lista de reproducción (L)", 34.0, self.show_playlist).clicked() {
+        if icon_button(ui, Icon::Playlist, tr::playlist_toggle(), 34.0, self.show_playlist).clicked() {
             self.show_playlist = !self.show_playlist;
         }
-        let speed = ui.button(speed_text(self.player.state.speed)).on_hover_text("Velocidad");
+        let speed = ui.button(speed_text(self.player.state.speed)).on_hover_text(tr::speed());
         Popup::menu(&speed).show(|ui| {
             for &s in SPEEDS {
                 if ui.selectable_label(self.player.state.speed == s, speed_text(s)).clicked() {
@@ -845,33 +869,34 @@ impl App {
                 }
             }
         });
-        // Estos menús siguen abiertos mientras se ajustan los valores.
+        // Se recortan si un idioma los hace demasiado largos. Sus menús siguen abiertos mientras se
+        // ajustan los valores.
         let stay = PopupCloseBehavior::CloseOnClickOutside;
         ui.add_enabled_ui(!self.player.state.idle, |ui| {
-            let subs = ui.button("Subtítulos");
+            let subs = ui.add(Button::new(tr::subtitles()).truncate());
             Popup::menu(&subs).close_behavior(stay).show(|ui| self.subtitle_menu(ui));
         });
-        let audio = ui.button("Audio");
+        let audio = ui.add(Button::new(tr::audio()).truncate());
         Popup::menu(&audio).close_behavior(stay).show(|ui| self.audio_menu(ui));
     }
     fn playlist_panel(&mut self, ui: &mut Ui) {
         let frame = Frame::new().fill(PANEL).inner_margin(Margin::same(14));
         egui::Panel::right("playlist").frame(frame).default_size(290.0).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Lista de reproducción").size(16.0).color(TEXT).strong());
+                ui.label(RichText::new(tr::playlist()).size(16.0).color(TEXT).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, Icon::Close, "Cerrar lista (L)", 28.0, false).clicked() {
+                    if icon_button(ui, Icon::Close, tr::playlist_close(), 28.0, false).clicked() {
                         self.show_playlist = false;
                     }
                 });
             });
             ui.add_space(6.0);
-            if ui.button("Añadir archivos…").clicked() {
+            if ui.button(tr::playlist_add()).clicked() {
                 self.pick(ui.ctx(), Picker::Append);
             }
             ui.add_space(6.0);
             if self.player.state.playlist.is_empty() {
-                ui.label(RichText::new("La lista está vacía.").color(MUTED));
+                ui.label(RichText::new(tr::playlist_empty()).color(MUTED));
             }
             let items = self.player.state.playlist.clone();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -884,7 +909,7 @@ impl App {
                         if ui.add_sized(vec2(width, 30.0), row).clicked() {
                             self.player.play_index(i);
                         }
-                        if icon_button(ui, Icon::Close, "Quitar de la lista", 26.0, false).clicked() {
+                        if icon_button(ui, Icon::Close, tr::playlist_remove(), 26.0, false).clicked() {
                             self.player.command(&["playlist-remove", &i.to_string()]);
                         }
                     });
@@ -899,7 +924,7 @@ impl App {
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("url")).show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(RichText::new("Abrir dirección de red").size(17.0).strong().color(TEXT));
+            ui.label(RichText::new(tr::url_title()).size(17.0).strong().color(TEXT));
             ui.add_space(8.0);
             let edit = egui::TextEdit::singleline(url).hint_text("https://…").desired_width(f32::INFINITY);
             let response = ui.add(edit);
@@ -909,8 +934,8 @@ impl App {
             open = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                open |= ui.add_enabled(!url.trim().is_empty(), Button::new("Abrir")).clicked();
-                cancel = ui.button("Cancelar").clicked();
+                open |= ui.add_enabled(!url.trim().is_empty(), Button::new(tr::url_open())).clicked();
+                cancel = ui.button(tr::url_cancel()).clicked();
             });
         });
         if open && !url.trim().is_empty() {

@@ -3,7 +3,7 @@
 mod common;
 
 use common::{player, samples, wait};
-use ferroplay::store::Settings;
+use nitela::store::Settings;
 use std::cell::Cell;
 use std::rc::Rc;
 

@@ -2,8 +2,8 @@
 //!
 //! Genera antes las muestras con `scripts/make-samples.ps1`.
 
-use ferroplay::mpv::{Event, Format, Mpv, Value};
-use ferroplay::player::{BASE_OPTIONS, Track};
+use nitela::mpv::{Event, Format, Mpv, Value};
+use nitela::player::{BASE_OPTIONS, Track};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -135,7 +135,7 @@ fn plays_every_sample() {
 
 #[test]
 fn reports_unplayable_files() {
-    let path = std::env::temp_dir().join(format!("ferroplay-{}.mp4", std::process::id()));
+    let path = std::env::temp_dir().join(format!("nitela-{}.mp4", std::process::id()));
     std::fs::write(&path, b"esto no es un video").unwrap();
     let result = play(&path);
     std::fs::remove_file(&path).unwrap();
