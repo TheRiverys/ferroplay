@@ -3,7 +3,7 @@
 mod common;
 
 use common::{player, samples, wait};
-use ferroplay::store::{Entry, Settings};
+use nitela::store::{Entry, Settings};
 
 #[test]
 fn restores_each_file_and_leaves_the_next_untouched() {
@@ -71,7 +71,7 @@ fn remembers_where_a_video_was_left() {
 
 #[test]
 fn unplayable_files_stay_out_of_the_history() {
-    let path = std::env::temp_dir().join(format!("ferroplay-roto-{}.mp4", std::process::id()));
+    let path = std::env::temp_dir().join(format!("nitela-roto-{}.mp4", std::process::id()));
     std::fs::write(&path, b"esto no es un video").unwrap();
     let mut p = player(Settings::default());
     p.open(&[path.to_string_lossy().into_owned()], false);
@@ -83,7 +83,7 @@ fn unplayable_files_stay_out_of_the_history() {
 #[test]
 fn adds_subtitles_dropped_together_with_the_video() {
     let Some(dir) = samples() else { return };
-    let srt = std::env::temp_dir().join(format!("ferroplay-{}.srt", std::process::id()));
+    let srt = std::env::temp_dir().join(format!("nitela-{}.srt", std::process::id()));
     std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:04,000\nHola\n").unwrap();
     let video = dir.join("h264_aac.mp4").to_string_lossy().into_owned();
     let mut p = player(Settings::default());

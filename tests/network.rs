@@ -3,7 +3,7 @@
 mod common;
 
 use common::{player, samples, wait};
-use ferroplay::store::Settings;
+use nitela::store::Settings;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 

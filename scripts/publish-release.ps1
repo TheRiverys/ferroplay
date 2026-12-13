@@ -5,7 +5,7 @@ param(
     [string]$Iscc
 )
 $ErrorActionPreference = 'Stop'
-$repo = 'TheRiverys/ferroplay'
+$repo = 'TheRiverys/nitela'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Notas = (Resolve-Path $Notas).Path
 Push-Location $root
@@ -24,12 +24,12 @@ try {
     # La compilación no debe haber cambiado nada, por ejemplo Cargo.lock.
     if (git status --porcelain) { throw 'La compilación ha modificado archivos del repositorio.' }
 
-    $installer = "dist\FerroPlay-$version-instalador.exe"
-    gh release create "v$version" $installer --repo $repo --target $commit --title "FerroPlay $version" --notes-file $Notas
+    $installer = "dist\Nitela-$version-setup.exe"
+    gh release create "v$version" $installer --repo $repo --target $commit --title "Nitela $version" --notes-file $Notas
     if ($LASTEXITCODE -ne 0) { throw 'GitHub no ha aceptado la publicación.' }
 
     # Lo mismo que leerán las copias instaladas.
-    $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'FerroPlay' }
+    $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'Nitela' }
     $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
     if ($release.tag_name -ne "v$version" -or $release.assets.digest -ne "sha256:$hash") {
         throw 'La versión publicada no coincide con el instalador local: revísala en GitHub.'

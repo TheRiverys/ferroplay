@@ -2,6 +2,7 @@
 
 use crate::mpv::{Event, Events, Format, Mpv, Value};
 use crate::store::{Entry, Store};
+use crate::{NAME, tr};
 use serde::Deserialize;
 use std::path::Path;
 use std::sync::Arc;
@@ -42,7 +43,7 @@ impl Track {
         let mut parts: Vec<String> = self.title.iter().cloned().collect();
         parts.extend(self.lang.as_ref().map(|l| l.to_uppercase()));
         if parts.is_empty() {
-            parts.push(format!("Pista {}", self.id));
+            parts.push(tr::track(self.id));
         }
         parts.extend(self.codec.as_deref().map(codec_name));
         parts.join(" · ")
@@ -111,11 +112,6 @@ fn round_delay(seconds: f64) -> f64 {
     rounded + 0.0
 }
 
-/// Número con coma decimal.
-pub fn decimal(value: f64, digits: usize) -> String {
-    format!("{value:.digits$}").replace('.', ",")
-}
-
 pub fn format_time(seconds: f64) -> String {
     let t = if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 };
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
@@ -124,6 +120,16 @@ pub fn format_time(seconds: f64) -> String {
 
 pub fn has_extension(path: &Path, list: &[&str]) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| list.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// Explica los fallos más habituales del motor, que los describe en inglés.
+fn explain(reason: &str) -> &str {
+    match reason {
+        "unrecognized file format" => tr::error_format(),
+        "loading failed" => tr::error_access(),
+        "no audio or video data played" => tr::error_empty(),
+        other => other,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -232,7 +238,7 @@ pub const BASE_OPTIONS: &[(&str, &str)] = &[
     // Carga también subtítulos externos con nombre parecido al del vídeo.
     ("sub-auto", "fuzzy"),
     ("volume-max", "130"),
-    ("audio-client-name", "FerroPlay"),
+    ("audio-client-name", NAME),
 ];
 
 /// Dispositivos reales: descarta «auto» y los controladores genéricos, que no llevan identificador.
@@ -341,10 +347,10 @@ impl Player {
                     self.loaded = false;
                     self.save();
                     if let Some(reason) = error {
-                        self.fail("No se pudo reproducir el archivo", reason);
+                        self.error = Some(tr::error_play(explain(&reason)));
                     }
                 }
-                Event::CommandFailed(reason) => self.fail("No se pudo completar la acción", reason),
+                Event::CommandFailed(reason) => self.error = Some(tr::error_action(explain(&reason))),
                 Event::Log(line) => eprintln!("[mpv] {line}"),
                 Event::Shutdown => {}
             }
@@ -389,8 +395,7 @@ impl Player {
         set("audio-delay", entry.audio_delay);
         if entry.position > 0.0 {
             set("start", entry.position);
-            let time = format_time(entry.position);
-            self.notice = Some(format!("Continúa en {time}. Pulsa 0 para empezar desde el principio."));
+            self.notice = Some(tr::resumed(format_time(entry.position)));
         }
     }
 
@@ -431,7 +436,7 @@ impl Player {
         if let Err(e) = &result
             && !self.save_failed
         {
-            self.error = Some(format!("No se pudieron guardar los ajustes: {e}"));
+            self.error = Some(tr::error_settings(e));
         }
         self.save_failed = result.is_err();
     }
@@ -480,15 +485,6 @@ impl Player {
         if let Some(entry) = &mut self.current {
             entry.audio_delay = self.state.audio_delay;
         }
-    }
-    fn fail(&mut self, what: &str, reason: String) {
-        let detail = match reason.as_str() {
-            "unrecognized file format" => "el formato no se reconoce o el archivo está dañado.",
-            "loading failed" => "no existe o no se puede acceder a él.",
-            "no audio or video data played" => "no contiene vídeo ni audio reproducible.",
-            other => other,
-        };
-        self.error = Some(format!("{what}: {detail}"));
     }
 
     pub fn command(&mut self, args: &[&str]) {
@@ -631,8 +627,8 @@ mod tests {
 
     #[test]
     fn rounds_delays_without_negative_zero() {
-        assert_eq!(decimal(round_delay(0.1 + 0.2), 2), "0,30");
-        assert_eq!(decimal(round_delay(0.1 - 0.1000001), 1), "0,0");
+        assert_eq!(tr::decimal(round_delay(0.1 + 0.2), 2), "0,30");
+        assert_eq!(tr::decimal(round_delay(0.1 - 0.1000001), 1), "0,0");
         assert_eq!(round_delay(1e9), 60.0);
     }
 

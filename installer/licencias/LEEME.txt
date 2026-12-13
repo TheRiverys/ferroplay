@@ -1,4 +1,4 @@
-FerroPlay incluye libmpv-2.dll, una biblioteca independiente que puedes sustituir por otra versión
+Nitela incluye libmpv-2.dll, una biblioteca independiente que puedes sustituir por otra versión
 compatible copiándola en la carpeta del programa.
 
 - mpv / libmpv: LGPL 2.1 o posterior (LGPL-2.1.txt).

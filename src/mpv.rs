@@ -2,6 +2,7 @@
 //!
 //! La DLL se carga en tiempo de ejecución, así que no hace falta una biblioteca de importación.
 
+use crate::tr;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::ptr::{from_mut, null, null_mut};
@@ -183,7 +184,7 @@ unsafe impl Sync for Mpv {}
 pub struct Events(Arc<Mpv>);
 
 fn cstr(s: &str) -> Result<CString, String> {
-    CString::new(s).map_err(|_| "el texto contiene un carácter nulo".to_owned())
+    CString::new(s).map_err(|_| tr::error_null().to_owned())
 }
 
 /// `p` debe ser nulo o una cadena C válida.
@@ -204,10 +205,9 @@ fn load_library() -> Result<libloading::Library, String> {
     if !cfg!(windows) {
         candidates.push(LIB_NAME.into());
     }
-    let path =
-        candidates.first().ok_or_else(|| format!("No se encuentra {LIB_NAME} junto al ejecutable."))?;
+    let path = candidates.first().ok_or_else(|| tr::error_engine_missing(LIB_NAME))?;
     // SAFETY: cargar libmpv solo ejecuta sus inicializadores estándar.
-    unsafe { libloading::Library::new(path) }.map_err(|e| format!("No se pudo cargar {LIB_NAME}: {e}"))
+    unsafe { libloading::Library::new(path) }.map_err(|e| tr::error_engine_load(LIB_NAME, e))
 }
 
 impl Mpv {
@@ -215,19 +215,19 @@ impl Mpv {
     pub fn new(options: &[(&str, &str)], notify: Option<Notify>) -> Result<(Arc<Self>, Events), String> {
         let lib = load_library()?;
         // SAFETY: las firmas coinciden con client.h y render.h de la API 2.x.
-        let api = unsafe { Api::load(&lib) }.map_err(|e| format!("{LIB_NAME} no es compatible: {e}"))?;
+        let api = unsafe { Api::load(&lib) }.map_err(|e| tr::error_engine_version(LIB_NAME, e))?;
         // libmpv puede conservar hilos internos: no se descarga nunca.
         std::mem::forget(lib);
 
         let handle = unsafe { (api.mpv_create)() };
         if handle.is_null() {
-            return Err("No se pudo crear el motor de reproducción.".into());
+            return Err(tr::error_engine_create().into());
         }
         let mut mpv = Self { api, handle, wakeup: None };
         for (name, value) in options {
             let (n, v) = (cstr(name)?, cstr(value)?);
             let code = unsafe { (mpv.api.mpv_set_option_string)(handle, n.as_ptr(), v.as_ptr()) };
-            mpv.check(code).map_err(|e| format!("Opción {name}={value}: {e}"))?;
+            mpv.check(code).map_err(|e| format!("{name}={value}: {e}"))?;
         }
         mpv.check(unsafe { (mpv.api.mpv_request_log_messages)(handle, c"error".as_ptr()) })?;
         mpv.check(unsafe { (mpv.api.mpv_initialize)(handle) })?;
@@ -408,7 +408,7 @@ impl RenderContext {
         ];
         let mut ctx = null_mut();
         mpv.check(unsafe { (mpv.api.mpv_render_context_create)(&mut ctx, mpv.handle, params.as_mut_ptr()) })
-            .map_err(|e| format!("No se pudo iniciar la salida de vídeo OpenGL: {e}"))?;
+            .map_err(tr::error_video_output)?;
         let data = from_mut(&mut *notify).cast();
         unsafe { (mpv.api.mpv_render_context_set_update_callback)(ctx, Some(call_notify), data) };
         Ok(Self { mpv, ctx, _notify: notify, _loader: loader })

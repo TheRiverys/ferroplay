@@ -1,6 +1,6 @@
 //! Actualización desde un servidor local que imita a GitHub.
 
-use ferroplay::update::{Source, Status, run};
+use nitela::update::{Source, Status, run};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -20,7 +20,7 @@ struct Server {
 fn publish(tag: &str, path: &str, hash: &str) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let name = format!("FerroPlay-{}-instalador.exe", tag.trim_start_matches('v'));
+    let name = format!("Nitela-{}-setup.exe", tag.trim_start_matches('v'));
     let latest = serde_json::json!({
         "tag_name": tag,
         "assets": [
@@ -55,7 +55,7 @@ fn publish(tag: &str, path: &str, hash: &str) -> Server {
 fn update(server: &Server, name: &str) -> (Vec<Status>, PathBuf) {
     let source =
         Source { latest: format!("{}/latest", server.base), downloads: format!("{}/bien/", server.base) };
-    let dir = std::env::temp_dir().join(format!("ferroplay-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("nitela-{name}-{}", std::process::id()));
     let mut seen = Vec::new();
     run(&source, "0.3.0", &dir, |s| seen.push(s));
     (seen, dir)

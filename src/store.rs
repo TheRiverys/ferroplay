@@ -1,5 +1,6 @@
 //! Ajustes e historial que se conservan entre sesiones, en un único archivo JSON.
 
+use crate::NAME;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
@@ -34,10 +35,12 @@ pub struct Settings {
     /// Identificador de libmpv; sin valor, el dispositivo predeterminado del sistema.
     pub audio_device: Option<String>,
     pub window: Option<WindowSize>,
+    /// Código de un archivo de `locales/`; sin valor, el idioma del sistema.
+    pub language: Option<String>,
     pub auto_update: bool,
     /// Cuándo se comprobó por última vez que no había versiones nuevas, en segundos desde 1970.
     pub update_checked: u64,
-    /// Última versión de FerroPlay que se ha usado.
+    /// Última versión de Nitela que se ha usado.
     pub version: String,
     /// Del más reciente al más antiguo.
     pub history: Vec<Entry>,
@@ -50,6 +53,7 @@ impl Default for Settings {
             sub_scale: 1.0,
             audio_device: None,
             window: None,
+            language: None,
             auto_update: true,
             update_checked: 0,
             version: String::new(),
@@ -102,16 +106,16 @@ pub struct Store {
     written: String,
 }
 
-/// Carpeta de datos del usuario. `FERROPLAY_DATA` permite usar otra.
+/// Carpeta de datos del usuario. `NITELA_DATA` permite usar otra.
 pub fn data_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("FERROPLAY_DATA") {
+    if let Some(dir) = env::var_os("NITELA_DATA") {
         return Some(dir.into());
     }
     if cfg!(windows) {
-        return Some(PathBuf::from(env::var_os("APPDATA")?).join("FerroPlay"));
+        return Some(PathBuf::from(env::var_os("APPDATA")?).join(NAME));
     }
     let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    Some(config.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?.join("ferroplay"))
+    Some(config.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?.join("nitela"))
 }
 
 impl Store {
@@ -167,7 +171,7 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = env::temp_dir().join(format!("ferroplay-{name}-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("nitela-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

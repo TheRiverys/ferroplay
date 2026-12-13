@@ -4,8 +4,9 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
     StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
-use ferroplay::player::{Chapter, MAX_VOLUME, State, format_time};
-use ferroplay::store::Entry;
+use nitela::player::{Chapter, MAX_VOLUME, State, format_time};
+use nitela::store::Entry;
+use nitela::tr;
 
 pub const BACKGROUND: Color32 = Color32::from_rgb(13, 14, 16);
 pub const PANEL: Color32 = Color32::from_rgb(24, 25, 28);
@@ -144,7 +145,7 @@ pub fn stepper(ui: &mut Ui, label: &str, value: &str, hints: [&str; 2]) -> Optio
                 }
             };
             button("+", 30.0, hints[1], Step::By(1.0));
-            button(value, 72.0, "Restablecer", Step::Reset);
+            button(value, 72.0, tr::reset(), Step::Reset);
             button("−", 30.0, hints[0], Step::By(-1.0));
         });
     });
@@ -206,7 +207,7 @@ fn fraction_at(rect: Rect, pos: Pos2) -> f32 {
 /// Devuelve el nuevo volumen si el usuario lo ha cambiado.
 pub fn volume_slider(ui: &mut Ui, state: &State) -> Option<f64> {
     let (rect, response) = ui.allocate_exact_size(vec2(90.0, 28.0), Sense::click_and_drag());
-    response.widget_info(|| WidgetInfo::slider(true, state.volume, "Volumen"));
+    response.widget_info(|| WidgetInfo::slider(true, state.volume, tr::volume()));
     let level = if state.muted { 0.0 } else { (state.volume / MAX_VOLUME) as f32 };
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
     let p = ui.painter();
@@ -219,7 +220,7 @@ pub fn volume_slider(ui: &mut Ui, state: &State) -> Option<f64> {
     p.circle_filled(pos2(x, track.center().y), if response.hovered() { 6.0 } else { 5.0 }, TEXT);
 
     let pos = response.interact_pointer_pos();
-    response.on_hover_text(format!("Volumen: {:.0} %", state.volume));
+    response.on_hover_text(tr::volume_is(tr::percent(state.volume.round())));
     pos.map(|pos| (f64::from(fraction_at(track, pos)) * MAX_VOLUME).round())
 }
 
@@ -235,7 +236,7 @@ pub fn timeline(ui: &mut Ui, state: &State, dragged: &mut Option<f64>) -> Option
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
     let duration = state.duration;
     let shown = dragged.unwrap_or(state.time);
-    response.widget_info(|| WidgetInfo::slider(duration > 0.0, shown, "Posición"));
+    response.widget_info(|| WidgetInfo::slider(duration > 0.0, shown, tr::position()));
 
     let hot = response.hovered() || response.dragged();
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), if hot { 6.0 } else { 4.0 }));

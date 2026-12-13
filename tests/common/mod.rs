@@ -1,8 +1,8 @@
 //! Motor real sin ventana ni sonido, para las pruebas.
 
-use ferroplay::mpv::Mpv;
-use ferroplay::player::{BASE_OPTIONS, Player};
-use ferroplay::store::{Settings, Store};
+use nitela::mpv::Mpv;
+use nitela::player::{BASE_OPTIONS, Player};
+use nitela::store::{Settings, Store};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

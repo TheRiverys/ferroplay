@@ -1,5 +1,6 @@
 //! Busca, descarga y comprueba las versiones nuevas que se publican en GitHub.
 
+use crate::{NAME, tr};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -26,7 +27,7 @@ pub struct Source {
 
 impl Source {
     pub fn github() -> Self {
-        let repo = "TheRiverys/ferroplay";
+        let repo = "TheRiverys/nitela";
         Self {
             latest: format!("https://api.github.com/repos/{repo}/releases/latest"),
             downloads: format!("https://github.com/{repo}/releases/download/"),
@@ -89,7 +90,7 @@ pub fn is_due(checked: u64, now: u64) -> bool {
 
 /// Carpeta de los instaladores descargados.
 pub fn download_dir() -> PathBuf {
-    env::temp_dir().join("FerroPlay-actualizacion")
+    env::temp_dir().join(format!("{NAME}-update"))
 }
 
 /// Busca una versión más nueva que `current` y la deja descargada en `dir`.
@@ -99,7 +100,7 @@ pub fn run(source: &Source, current: &str, dir: &Path, mut report: impl FnMut(St
     report(match result {
         Ok(Some(update)) => Status::Ready(update),
         Ok(None) => Status::Current,
-        Err(e) => Status::Failed(format!("No se pudo actualizar FerroPlay: {e}")),
+        Err(e) => Status::Failed(tr::update_failed(e)),
     });
 }
 
@@ -117,20 +118,19 @@ fn fetch(
         .and_then(|mut r| r.body_mut().with_config().limit(MAX_REPLY).read_to_string())
         .map_err(|e| e.to_string())?;
     let release: Release = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
-    let newest = parse_version(&release.tag_name)
-        .ok_or_else(|| format!("la versión «{}» no es válida", release.tag_name))?;
+    let newest = parse_version(&release.tag_name).ok_or_else(|| tr::update_bad_version(&release.tag_name))?;
     if Some(newest) <= parse_version(current) {
         let _ = fs::remove_dir_all(dir);
         return Ok(None);
     }
 
     let version = newest.map(|n| n.to_string()).join(".");
-    let name = format!("FerroPlay-{version}-instalador.exe");
-    let asset = release.assets.iter().find(|a| a.name == name).ok_or("falta el instalador")?;
+    let name = format!("{NAME}-{version}-setup.exe");
+    let asset = release.assets.iter().find(|a| a.name == name).ok_or_else(tr::update_no_installer)?;
     let hash = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:"));
-    let hash = hash.ok_or("falta la huella del instalador")?;
+    let hash = hash.ok_or_else(tr::update_no_hash)?;
     if !asset.browser_download_url.starts_with(&source.downloads) {
-        return Err("la dirección del instalador no es la esperada".into());
+        return Err(tr::update_bad_address().into());
     }
     let installer = dir.join(&name);
     // Puede estar ya descargado si la vez anterior no llegó a instalarse.
@@ -149,7 +149,7 @@ fn agent(source: &Source) -> Agent {
         TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     Agent::config_builder()
         .https_only(source.latest.starts_with("https://"))
-        .user_agent("FerroPlay")
+        .user_agent(NAME)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .tls_config(tls)
@@ -181,7 +181,7 @@ fn download(
     })();
     let result = match result {
         Ok(h) if h.eq_ignore_ascii_case(hash) => fs::rename(&temp, target).map_err(|e| e.to_string()),
-        Ok(_) => Err("la descarga no coincide con la publicada".into()),
+        Ok(_) => Err(tr::update_bad_download().into()),
         Err(e) => Err(e.to_string()),
     };
     if result.is_err() {
@@ -209,7 +209,7 @@ fn copy(from: &mut impl Read, to: &mut impl Write, mut progress: impl FnMut(u64)
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Lanza el instalador, que espera a que se cierre FerroPlay. Hay que salir a continuación.
+/// Lanza el instalador, que espera a que se cierre Nitela. Hay que salir a continuación.
 pub fn install(update: &Update, reopen: bool) -> io::Result<()> {
     let mut command = Command::new(&update.installer);
     command.args(["/ACTUALIZAR", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS"]);

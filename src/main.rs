@@ -7,8 +7,9 @@ mod video;
 mod widgets;
 
 use eframe::egui::ViewportBuilder;
-use ferroplay::store::{Store, data_dir};
 use instance::Launch;
+use nitela::store::{Store, data_dir};
+use nitela::{NAME, tr};
 
 fn main() {
     instance::mark_running();
@@ -18,13 +19,14 @@ fn main() {
         Launch::Delivered => return,
     };
     let store = Store::load(data_dir());
+    tr::choose(store.settings.language.as_deref());
     let window = store.settings.window;
     let size = window.map_or([1100.0, 680.0], |w| [w.width, w.height]);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .expect("icono incluido válido");
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("FerroPlay")
+            .with_title(NAME)
             .with_inner_size(size)
             .with_clamp_size_to_monitor_size(true)
             .with_maximized(window.is_some_and(|w| w.maximized))
@@ -34,14 +36,14 @@ fn main() {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "ferroplay",
+        NAME,
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc, args, store, server)?))),
     );
     if let Err(e) = result {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("FerroPlay no pudo iniciarse")
+            .set_title(tr::error_start())
             .set_description(e.to_string())
             .show();
         std::process::exit(1);
