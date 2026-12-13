@@ -1,0 +1,12 @@
+FerroPlay incluye libmpv-2.dll, una biblioteca independiente que puedes sustituir por otra versión
+compatible copiándola en la carpeta del programa.
+
+- mpv / libmpv: LGPL 2.1 o posterior (LGPL-2.1.txt).
+  Código: https://github.com/mpv-player/mpv
+- FFmpeg, incluido dentro de la DLL: LGPL 3 (LGPL-3.0.txt, que se apoya en GPL-3.0.txt).
+  Código: https://ffmpeg.org
+- La DLL es la compilación LGPL publicada en https://github.com/zhongfly/mpv-winbuild, donde están
+  las instrucciones y los parches para volver a generarla.
+
+La interfaz usa bibliotecas de Rust con licencias MIT, Apache 2.0 y similares; sus nombres y
+versiones exactas están en el archivo Cargo.lock del código de FerroPlay.

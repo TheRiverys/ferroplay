@@ -36,6 +36,8 @@ function Invoke-Ffmpeg([string]$arguments, [string]$file) {
     if ($LASTEXITCODE -ne 0) { throw "ffmpeg ha fallado con $file" }
     Write-Output "OK $file"
 }
+# Dura lo bastante como para que el reproductor recuerde la posición.
+$samples['largo.mp4'] = '-f lavfi -i testsrc2=size=320x180:rate=25:duration=90 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=90 -c:v libx264 -pix_fmt yuv420p -c:a aac'
 foreach ($s in $samples.GetEnumerator()) { Invoke-Ffmpeg $s.Value $s.Key }
 
 # Vídeo con dos pistas de audio, dos de subtítulos y capítulos.

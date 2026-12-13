@@ -5,6 +5,7 @@ use eframe::egui::{
     StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use ferroplay::player::{Chapter, MAX_VOLUME, State, format_time};
+use ferroplay::store::Entry;
 
 pub const BACKGROUND: Color32 = Color32::from_rgb(13, 14, 16);
 pub const PANEL: Color32 = Color32::from_rgb(24, 25, 28);
@@ -120,6 +121,82 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, size: f32, active: bool
     };
     paint_icon(ui.painter(), icon, rect.center(), size / 36.0, color);
     response.on_hover_text(label)
+}
+
+pub enum Step {
+    /// −1 o +1 pasos.
+    By(f64),
+    Reset,
+}
+
+/// Fila de menú con un valor ajustable. Al pulsar el valor, vuelve al de partida.
+pub fn stepper(ui: &mut Ui, label: &str, value: &str, hints: [&str; 2]) -> Option<Step> {
+    let mut step = None;
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(label).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let mut button = |text: &str, width: f32, hint: &str, result: Step| {
+                let button = egui::Button::new(text).min_size(vec2(width, 28.0));
+                if ui.add(button).on_hover_text(hint).clicked() {
+                    step = Some(result);
+                }
+            };
+            button("+", 30.0, hints[1], Step::By(1.0));
+            button(value, 72.0, "Restablecer", Step::Reset);
+            button("−", 30.0, hints[0], Step::By(-1.0));
+        });
+    });
+    step
+}
+
+pub fn entry_title(entry: &Entry) -> String {
+    if !entry.title.is_empty() {
+        return entry.title.clone();
+    }
+    let name = std::path::Path::new(&entry.path).file_name();
+    name.map_or_else(|| entry.path.clone(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Archivo reciente, con una barra que muestra por dónde va.
+pub fn recent_row(ui: &mut Ui, entry: &Entry, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let title = entry_title(entry);
+    let time = match (entry.position > 0.0, entry.duration > 0.0) {
+        (true, _) => format!("{} / {}", format_time(entry.position), format_time(entry.duration)),
+        (false, true) => format_time(entry.duration),
+        (false, false) => String::new(),
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title} {time}")));
+
+    let p = ui.painter();
+    if response.hovered() || response.has_focus() {
+        p.rect_filled(rect, 8.0, HOVER);
+    }
+    let inner = rect.shrink2(vec2(12.0, 6.0));
+    let progress = entry.position > 0.0;
+    let y = inner.center().y - if progress { 3.0 } else { 0.0 };
+    let time = p.layout_no_wrap(time, FontId::proportional(13.0), MUTED);
+    let width = inner.width() - time.size().x - 16.0;
+    p.galley(pos2(inner.right() - time.size().x, y - time.size().y / 2.0), time, MUTED);
+
+    let mut job = egui::text::LayoutJob::simple_singleline(title, FontId::proportional(15.0), TEXT);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let title = p.layout_job(job);
+    p.galley(pos2(inner.left(), y - title.size().y / 2.0), title, TEXT);
+
+    if progress {
+        let track = Rect::from_min_max(
+            pos2(inner.left(), inner.bottom() - 1.0),
+            pos2(inner.right(), inner.bottom() + 1.0),
+        );
+        p.rect_filled(track, 1.0, LINE);
+        let done = (entry.position / entry.duration).clamp(0.0, 1.0) as f32;
+        let end = egui::lerp(track.x_range(), done);
+        p.rect_filled(Rect::from_min_max(track.min, pos2(end, track.bottom())), 1.0, ACCENT);
+    }
+    response.on_hover_text(&entry.path)
 }
 
 fn fraction_at(rect: Rect, pos: Pos2) -> f32 {

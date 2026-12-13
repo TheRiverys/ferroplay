@@ -43,6 +43,12 @@ struct RawEndFile {
 }
 
 #[repr(C)]
+struct RawHook {
+    name: *const c_char,
+    id: u64,
+}
+
+#[repr(C)]
 struct RawLog {
     prefix: *const c_char,
     level: *const c_char,
@@ -101,6 +107,9 @@ api! {
     mpv_set_option_string: fn(Handle, *const c_char, *const c_char) -> c_int;
     mpv_command_async: fn(Handle, u64, *const *const c_char) -> c_int;
     mpv_set_property_async: fn(Handle, u64, *const c_char, c_int, *mut c_void) -> c_int;
+    mpv_set_property_string: fn(Handle, *const c_char, *const c_char) -> c_int;
+    mpv_hook_add: fn(Handle, u64, *const c_char, c_int) -> c_int;
+    mpv_hook_continue: fn(Handle, u64) -> c_int;
     mpv_get_property_string: fn(Handle, *const c_char) -> *mut c_char;
     mpv_observe_property: fn(Handle, u64, *const c_char, c_int) -> c_int;
     mpv_request_log_messages: fn(Handle, *const c_char) -> c_int;
@@ -142,6 +151,11 @@ pub enum Event {
         value: Value,
     },
     CommandFailed(String),
+    /// El motor espera a `hook_continue` para seguir cargando el archivo.
+    Hook {
+        name: String,
+        id: u64,
+    },
     Log(String),
     Shutdown,
 }
@@ -270,6 +284,22 @@ impl Mpv {
         }
     }
 
+    /// Cambia una propiedad y espera a que se aplique. Solo para el arranque y los ganchos.
+    pub fn set_now(&self, name: &str, value: &str) -> Result<(), String> {
+        let (name, value) = (cstr(name)?, cstr(value)?);
+        self.check(unsafe { (self.api.mpv_set_property_string)(self.handle, name.as_ptr(), value.as_ptr()) })
+    }
+
+    /// Pide un `Event::Hook` en el punto `name` de la carga de cada archivo.
+    pub fn hook(&self, name: &str) -> Result<(), String> {
+        let name = cstr(name)?;
+        self.check(unsafe { (self.api.mpv_hook_add)(self.handle, 0, name.as_ptr(), 0) })
+    }
+
+    pub fn hook_continue(&self, id: u64) -> Result<(), String> {
+        self.check(unsafe { (self.api.mpv_hook_continue)(self.handle, id) })
+    }
+
     /// Lectura síncrona. Evítala en el hilo de la interfaz: usa `observe`.
     pub fn get(&self, name: &str) -> Option<String> {
         let name = cstr(name).ok()?;
@@ -335,6 +365,10 @@ impl Events {
                         _ => Value::Unavailable,
                     };
                     Event::Property { id: ev.reply_userdata, value }
+                },
+                25 => unsafe {
+                    let hook = &*ev.data.cast::<RawHook>();
+                    Event::Hook { name: text(hook.name), id: hook.id }
                 },
                 _ => continue,
             });
