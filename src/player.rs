@@ -255,6 +255,9 @@ fn resume_position(position: f64, duration: f64, has_video: bool) -> f64 {
 pub struct Player {
     mpv: Arc<Mpv>,
     events: Events,
+    /// Prepara la salida de vídeo la primera vez que hace falta: cargar el decodificador de la
+    /// tarjeta gráfica ocupa cientos de megas, que sobran en reposo o al escuchar música.
+    pub video_output: Option<Box<dyn FnOnce() -> Result<(), String>>>,
     pub state: State,
     pub store: Store,
     pub error: Option<String>,
@@ -277,6 +280,7 @@ impl Player {
         mpv.set_now("volume", &settings.volume.clamp(0.0, MAX_VOLUME).to_string())?;
         mpv.set_now("sub-scale", &settings.sub_scale.clamp(MIN_SUB_SCALE, MAX_SUB_SCALE).to_string())?;
         mpv.hook("on_load")?;
+        mpv.hook("on_preloaded")?;
         for (id, (name, format, _)) in PROPERTIES.iter().enumerate() {
             mpv.observe(id as u64, name, *format)?;
         }
@@ -291,6 +295,7 @@ impl Player {
         let mut player = Self {
             mpv,
             events,
+            video_output: None,
             state,
             store,
             error: None,
@@ -311,8 +316,11 @@ impl Player {
         while let Some(event) = self.events.next(0.0) {
             match event {
                 Event::Property { id, value } => self.apply_property(id as usize, value),
-                Event::Hook(id) => {
-                    self.prepare_file();
+                Event::Hook { name, id } => {
+                    match name.as_str() {
+                        "on_load" => self.prepare_file(),
+                        _ => self.prepare_video(),
+                    }
                     if let Err(e) = self.mpv.hook_continue(id) {
                         self.error = Some(e);
                     }
@@ -383,6 +391,18 @@ impl Player {
             set("start", entry.position);
             let time = format_time(entry.position);
             self.notice = Some(format!("Continúa en {time}. Pulsa 0 para empezar desde el principio."));
+        }
+    }
+
+    /// Las pistas ya se conocen, pero todavía no se ha empezado a decodificar.
+    fn prepare_video(&mut self) {
+        let tracks = self.mpv.get("track-list").unwrap_or_default();
+        let tracks: Vec<Track> = serde_json::from_str(&tracks).unwrap_or_default();
+        if tracks.iter().any(|t| t.kind == "video")
+            && let Some(prepare) = self.video_output.take()
+            && let Err(e) = prepare()
+        {
+            self.error = Some(e);
         }
     }
 

@@ -16,7 +16,7 @@ cuando puede.
 Limitaciones:
 
 - No reproduce contenido protegido con DRM ni Blu-ray cifrados.
-- El vídeo HDR se convierte a SDR.
+- El vídeo se muestra sin recomprimir, con el escalado de máxima calidad de mpv. El vídeo HDR se convierte a SDR.
 - Dolby Atmos y DTS:X suenan como multicanal normal.
 
 ## Compilar

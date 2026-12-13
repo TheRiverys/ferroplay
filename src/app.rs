@@ -18,12 +18,18 @@ use ferroplay::player::{
 };
 use ferroplay::store::{Entry, Store, WindowSize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HIDE_AFTER: f32 = 2.5;
 const BAR_HEIGHT: f32 = 92.0;
+/// Espera máxima de los avisos del motor durante la reproducción. Así se dibujan junto con el
+/// siguiente fotograma, en vez de repintar la ventana varias veces para cada uno.
+const EVENT_DELAY: Duration = Duration::from_millis(50);
+/// Cuanto antes, pero una sola vez: egui repinta dos veces si la espera es cero.
+const ONCE: Duration = Duration::from_nanos(1);
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 /// Los archivos que llegan seguidos de otras instancias forman parte de la misma selección.
 const BURST: Duration = Duration::from_millis(1500);
@@ -47,6 +53,8 @@ pub struct App {
     // El orden importa: `on_exit` libera `surface` antes de que se cierre el motor.
     surface: Arc<Mutex<Option<VideoSurface>>>,
     player: Player,
+    /// Hay reproducción en marcha y los avisos del motor pueden esperar a `EVENT_DELAY`.
+    steady: Arc<AtomicBool>,
     picked: (Sender<Picked>, Receiver<Picked>),
     picker_open: bool,
     /// Archivos que entregan otras instancias al arrancar.
@@ -92,20 +100,28 @@ impl App {
         let mut options = BASE_OPTIONS.to_vec();
         options.extend([
             ("vo", "libmpv"),
+            // Mejor escalado y mejor conversión de HDR, a cambio de algo más de tarjeta gráfica.
+            ("profile", "high-quality"),
             ("hwdec", "auto-safe"),
             // El fotograma se entrega en cuanto está listo; la sincronización vertical hace el resto.
             ("video-timing-offset", "0"),
         ]);
-        let ctx = cc.egui_ctx.clone();
-        let (mpv, events) = Mpv::new(&options, Some(Box::new(move || ctx.request_repaint())))?;
+        let steady = Arc::new(AtomicBool::new(false));
+        let (ctx, waits) = (cc.egui_ctx.clone(), Arc::clone(&steady));
+        let notify = move || ctx.request_repaint_after(if waits.load(Relaxed) { EVENT_DELAY } else { ONCE });
+        let (mpv, events) = Mpv::new(&options, Some(Box::new(notify)))?;
 
         let gl = cc.gl.clone().ok_or("No hay contexto OpenGL.")?;
         let loader = cc.get_proc_address.clone().ok_or("No se puede acceder a las funciones de OpenGL.")?;
-        let ctx = cc.egui_ctx.clone();
-        let render = RenderContext::new(Arc::clone(&mpv), loader, Box::new(move || ctx.request_repaint()))?;
-        let surface = Arc::new(Mutex::new(Some(VideoSurface::new(gl, render)?)));
-
-        let mut player = Player::new(mpv, events, store)?;
+        let surface = Arc::new(Mutex::new(None));
+        let mut player = Player::new(Arc::clone(&mpv), events, store)?;
+        let (ctx, slot) = (cc.egui_ctx.clone(), Arc::clone(&surface));
+        // Se ejecuta en el hilo de la interfaz, donde el contexto OpenGL está siempre activo.
+        player.video_output = Some(Box::new(move || {
+            let render = RenderContext::new(mpv, loader, Box::new(move || ctx.request_repaint_after(ONCE)))?;
+            *slot.lock().unwrap() = Some(VideoSurface::new(gl, render)?);
+            Ok(())
+        }));
         let (tx, delivered) = channel();
         if let Some(server) = server {
             let ctx = cc.egui_ctx.clone();
@@ -121,6 +137,7 @@ impl App {
         Ok(Self {
             surface,
             player,
+            steady,
             picked: channel(),
             picker_open: false,
             delivered,
@@ -886,6 +903,9 @@ impl eframe::App for App {
         let s = &self.player.state;
         let playing = !s.idle && !s.paused && !s.eof;
         crate::power::keep_awake(playing, s.has_video());
+        // Cerca del final se atiende al momento, para no alargar el paso al siguiente archivo.
+        let ending = s.duration > 0.0 && s.duration - s.time < 1.0;
+        self.steady.store(playing && s.time > 0.0 && !ending, Relaxed);
         if playing && self.last_save.elapsed() > SAVE_EVERY {
             self.last_save = Instant::now();
             self.player.save();

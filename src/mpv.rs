@@ -152,7 +152,10 @@ pub enum Event {
     },
     CommandFailed(String),
     /// El motor espera a `hook_continue` para seguir cargando el archivo.
-    Hook(u64),
+    Hook {
+        name: String,
+        id: u64,
+    },
     Log(String),
     Shutdown,
 }
@@ -365,8 +368,7 @@ impl Events {
                 },
                 25 => unsafe {
                     let hook = &*ev.data.cast::<RawHook>();
-                    let _ = hook.name;
-                    Event::Hook(hook.id)
+                    Event::Hook { name: text(hook.name), id: hook.id }
                 },
                 _ => continue,
             });
