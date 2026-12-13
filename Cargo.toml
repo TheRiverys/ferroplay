@@ -1,0 +1,18 @@
+[package]
+name = "ferroplay"
+version = "0.1.0"
+edition = "2024"
+description = "Reproductor de vídeo en Rust basado en libmpv"
+publish = false
+
+[dependencies]
+# Solo el backend OpenGL: es el que comparte contexto con libmpv.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts"] }
+libloading = "0.9"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
