@@ -17,7 +17,8 @@ try {
     if (-not (git branch --remotes --contains $commit)) { throw 'Sube antes este commit a GitHub.' }
     if (git ls-remote --tags origin "v$version") { throw "La versión $version ya está publicada: cambia la de Cargo.toml." }
 
-    cargo test --release
+    # En modo de depuración: la versión final solo busca libmpv-2.dll en su propia carpeta.
+    cargo test
     if ($LASTEXITCODE -ne 0) { throw 'Las pruebas han fallado.' }
     & "$PSScriptRoot\make-installer.ps1" -Iscc $Iscc
     # La compilación no debe haber cambiado nada, por ejemplo Cargo.lock.
